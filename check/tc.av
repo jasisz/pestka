@@ -3812,15 +3812,24 @@ verify etaBlock
     etaBlock(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Names.anon(), 3, []) => Option.None
 
 fn etaCtor(st: St, id: Int, ctors: List<Name>) -> Option<Blk>
-    ? "The split of a structure by its one constructor."
+    ? "The split of a structure by its one constructor; none for a constructor the reference computes on literals by its name (natNamed), whose application is not left as it is."
     match ctors
-        [c] -> match Check.State.lookup(st, c)
-            Option.Some(Const.CCtor(kv)) -> Option.Some(Blk(id = id, params = kv.numParams, levels = [], rules = [RecRule(ctor = c, nfields = kv.numFields, rhs = Core.Exprs.bvar(0))], eta = true))
-            _ -> Option.None
+        [c] -> match natNamed(Core.Exprs.cnst(c, []))
+            true -> Option.None
+            false -> etaCtorOf(st, id, c)
         _ -> Option.None
 
 verify etaCtor
-    etaCtor(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), 0, []) => Option.None
+    etaCtor(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), 0, [Check.Lits.name2("Nat", "add")]) => Option.None
+
+fn etaCtorOf(st: St, id: Int, c: Name) -> Option<Blk>
+    ? "The split by the constructor c."
+    match Check.State.lookup(st, c)
+        Option.Some(Const.CCtor(kv)) -> Option.Some(Blk(id = id, params = kv.numParams, levels = [], rules = [RecRule(ctor = c, nfields = kv.numFields, rhs = Core.Exprs.bvar(0))], eta = true))
+        _ -> Option.None
+
+verify etaCtorOf
+    etaCtorOf(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), 0, Core.Names.anon()) => Option.None
 
 fn recBlock(st: St, c: Option<Const>, ls: List<Level>, e: Expr, ids: List<Int>, fuel: Int) -> Result<RK, Fail>
     ? "A recursor of one motive and one to eight rules, neither K-like nor of a structure (DerivedRules), with its major premise there: a variable among ids is split on, another stuck major premise looked into."
