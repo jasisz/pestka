@@ -41,6 +41,7 @@ type Hot
 type Guard
     Leaf(Expr)
     Split(Int, List<Branch>)
+    Eta(Int, Branch, Guard)
 
 record Branch
     ctor: Name

@@ -3524,6 +3524,38 @@ decision RulesCarried
     rejected = ["RulesPerDeclaration", "CountsCarried"]
     impacts = [hotGo, countedGo, deriveGo]
 
+decision StructuresSplit
+    date = "2026-11-30"
+    reason =
+        "A derivation goes through a structure's recursor by eta (the"
+        "variable's fields as its projections), so a form found below the"
+        "root waited on a projection of a variable, i.val in List.get's"
+        "match on a Fin index, and was a leaf: every call took the"
+        "projection and the Nat.casesOn under it itself. Now such a"
+        "variable, projected as a structure of no universe parameters (a"
+        "projection does not say the levels), is split by its constructor"
+        "too. The guard only builds the argument, as the recursor takes a"
+        "structure before eta, and takes the branch when it is that"
+        "constructor applied to all its arguments; anything else goes on"
+        "by the form found before the split, so no call that had a rule"
+        "loses it. The branch is kept only when it saves on its own"
+        "(RulesThatSave), and a branch that ends the derivation, out of"
+        "fuel or wanting a proof block, leaves the form a leaf: wanting a"
+        "block stopped the declaration to check it again, which cost max3"
+        "3%. Gruszka 0.2.7 splits the same way at a structure's recursor"
+        "(milestone 64). At the root too: max3 1% fewer instructions, 1%"
+        "more memory, mathlib within noise; not taken, a root leaf being"
+        "no rule (LeafRules). One worker, plain release, Aver 0.36.0:"
+        "lrat04 76.0 G to 62.1 G instructions (7.4 s to 5.7 s), lrat05"
+        "334.0 G to 265.7 G (36.7 s to 28.3 s, 2269 to 2155 MB), php5"
+        "28.3 G to 24.5 G (728 to 530 MB), CFSG max3 18.96 G to 18.61 G,"
+        "LComm 63.2 G to 63.1 G, u52 708.0 G as before, j3syl 2169.5 G to"
+        "2170.9 G, mathlib 1431.0 G to 1431.3 G (median of six against"
+        "two, noise 0.1%)."
+    chosen = "StructuresSplit"
+    rejected = ["ProjectionsAreLeaves", "StructuresSplitAtTheRoot"]
+    impacts = [innerBlock, etaBlock, etaOf, etaBranch, etaFound, etaPick, guardPick]
+
 fn hotGo(st: St, f: Expr, ls: List<Level>, c: Option<Const>, h: Head, v: Expr, stack: List<Clo>, ms: MS, cheapRec: Bool, cheapProj: Bool) -> Result<Go, Fail>
     ? "A safe definition: by its rule when it has one, derived in this declaration or an earlier one (RulesCarried), and the call has the arguments it takes; else counted until hot (DerivedRules). Only a rule is checked to be f's own: another constant's count or refusal under the same key only moves f's derivation or leaves it without a rule."
     match Map.get(st.rules, Core.Exprs.hashKey(f))
@@ -3633,8 +3665,10 @@ record RV
 
 record Blk
     id: Int
-    rv: Rec
-    ls: List<Level>
+    params: Int
+    levels: List<Level>
+    rules: List<RecRule>
+    eta: Bool
 
 record RK
     st: St
@@ -3695,8 +3729,49 @@ fn splitAt(k: RK, e: Expr, f: Expr, args: List<Expr>, ids: List<Int>, depth: Int
     ? "A branch for each rule of the recursor waiting on a variable; a leaf when none waits."
     b = Core.Subst.abstractFVars(e, ids)
     match k.b
-        Option.Some(x) -> branchesOf(k.st, f, args, ids, depth, count, x, x.rv.rules, [])
-        Option.None -> Result.Ok(RD(st = k.st, ok = Bool.and(depth > 0, Bool.not(Core.Exprs.hasFVar(b))), node = Guard.Leaf(b), count = count))
+        Option.Some(x) -> match x.eta
+            false -> branchesOf(k.st, f, args, ids, depth, count, x, x.rules, [])
+            true -> match depth > 0
+                true -> etaOf(k.st, b, f, args, ids, depth, count, x)
+                false -> Result.Ok(leafAt(k.st, b, depth, count))
+        Option.None -> Result.Ok(leafAt(k.st, b, depth, count))
+
+fn leafAt(st: St, b: Expr, depth: Int, count: Int) -> RD
+    ? "A leaf: a rule only below the root and with no other free variable."
+    RD(st = st, ok = Bool.and(depth > 0, Bool.not(Core.Exprs.hasFVar(b))), node = Guard.Leaf(b), count = count)
+
+verify leafAt
+    leafAt(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.bvar(0), 1, 0).ok => true
+    leafAt(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.bvar(0), 0, 0).ok => false
+
+fn etaOf(st: St, b: Expr, f: Expr, args: List<Expr>, ids: List<Int>, depth: Int, count: Int, x: Blk) -> Result<RD, Fail>
+    ? "A structure split: the variable as its constructor explored a level deeper; the form found, b, stays the leaf for any other argument. A form with another free variable is no leaf, and gives no split; a branch that gives no rule leaves b a leaf as before (StructuresSplit)."
+    match Core.Exprs.hasFVar(b)
+        true -> Result.Ok(leafAt(st, b, depth, count))
+        false -> match x.rules
+            [r] -> etaBranch(freshVars(st, x.params + r.nfields, []), Core.Exprs.cnst(r.ctor, x.levels), b, f, args, ids, depth, count, x)
+            _ -> Result.Ok(leafAt(st, b, depth, count))
+
+verify etaOf
+    Result.withDefault(etaOf(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.fvar(3), Core.Exprs.natLit(1), [], [3], 1, 0, Blk(id = 3, params = 0, levels = [], rules = [], eta = true)), leafAt(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.bvar(0), 1, 0)).ok => false
+
+fn etaBranch(vs: RV, c: Expr, b: Expr, f: Expr, args: List<Expr>, ids: List<Int>, depth: Int, count: Int, x: Blk) -> Result<RD, Fail>
+    ? "The constructor's branch, or b alone: also when the branch ends the derivation (out of fuel, say), which then goes on from where it was before the branch; only a proof block wanted stops it."
+    match explore(vs.st, f, substAll(args, x.id, Core.Apps.mkApps(c, fvarsOf(vs.ids))), List.concat(ids, vs.ids), depth + 1, count)
+        Result.Ok(d) -> Result.Ok(etaFound(d, vs, c, b, ids, depth, count, x))
+        Result.Err(_) -> Result.Ok(leafAt(vs.st, b, depth, count))
+
+fn etaFound(d: RD, vs: RV, c: Expr, b: Expr, ids: List<Int>, depth: Int, count: Int, x: Blk) -> RD
+    ? "The split when the branch gives a rule that saves on its own, unfolding more than once per form it met (RulesThatSave); otherwise b alone, the derivation going on from where it was before the branch, so that a rule is kept or refused as it was without the split."
+    match Bool.and(d.ok, vs.st.fuel - d.st.fuel > d.count - count)
+        false -> leafAt(vs.st, b, depth, count)
+        true -> RD(st = d.st, ok = true, node = Guard.Eta(List.len(ids) - 1 - posOf(ids, x.id, 0), Branch(ctor = Option.withDefault(Core.Apps.constName(c), Core.Names.anon()), levels = x.levels, nargs = List.len(vs.ids), node = d.node), Guard.Leaf(b)), count = d.count)
+
+verify etaFound
+    etaFound(leafAt(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.bvar(0), 0, 3), RV(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), ids = []), Core.Exprs.natLit(1), Core.Exprs.natLit(2), [], 1, 0, Blk(id = 0, params = 0, levels = [], rules = [], eta = true)).node => Guard.Leaf(Core.Exprs.natLit(2))
+
+verify etaBranch
+    Result.withDefault(etaBranch(RV(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), ids = []), Core.Exprs.natLit(1), Core.Exprs.natLit(2), Core.Exprs.natLit(1), [], [], 1, 64, Blk(id = 0, params = 0, levels = [], rules = [], eta = true)), leafAt(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.bvar(0), 0, 0)).node => Guard.Leaf(Core.Exprs.natLit(2))
 
 verify splitAt
     Result.withDefault(splitAt(RK(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), b = Option.None), Core.Exprs.fvar(6), Core.Exprs.natLit(1), [], [5], 1, 0), RD(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), ok = true, node = Guard.Leaf(Core.Exprs.bvar(0)), count = 0)).ok => false
@@ -3707,20 +3782,45 @@ fn blocker(st: St, e: Expr, ids: List<Int>, fuel: Int) -> Result<RK, Fail>
         true -> Result.Ok(RK(st = st, b = Option.None))
         false -> match Core.Apps.fnOf(e)
             Expr.Const(_, n, ls) -> recBlock(st, Check.State.lookup(st, n), ls, e, ids, fuel)
-            Expr.Proj(_, _, _, x) -> innerBlock(whnf(st, x)?, ids, fuel)
+            Expr.Proj(_, s, _, x) -> innerBlock(whnf(st, x)?, s, ids, fuel)
             _ -> Result.Ok(RK(st = st, b = Option.None))
 
 verify blocker
     Result.withDefault(blocker(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.natLit(1), [], 8), RK(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), b = Option.None)).b == Option.None => true
 
-fn innerBlock(m: RE, ids: List<Int>, fuel: Int) -> Result<RK, Fail>
-    ? "A stuck term looked into, or the variable it is."
+fn innerBlock(m: RE, s: Name, ids: List<Int>, fuel: Int) -> Result<RK, Fail>
+    ? "The structure a projection of the structure s takes apart, stuck: looked into, or, when it is one of the variables, split by its constructor (StructuresSplit)."
     match m.e
-        Expr.FVar(_, _) -> Result.Ok(RK(st = m.st, b = Option.None))
+        Expr.FVar(_, id) -> Result.Ok(RK(st = m.st, b = etaBlock(m.st, s, id, ids)))
         _ -> blocker(m.st, m.e, ids, fuel - 1)
 
 verify innerBlock
-    Result.withDefault(innerBlock(RE(e = Core.Exprs.natLit(1), st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)), [], 8), RK(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), b = Option.None)).b == Option.None => true
+    Result.withDefault(innerBlock(RE(e = Core.Exprs.natLit(1), st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)), Core.Names.anon(), [], 8), RK(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), b = Option.None)).b == Option.None => true
+
+fn etaBlock(st: St, s: Name, id: Int, ids: List<Int>) -> Option<Blk>
+    ? "A variable among ids projected as the structure s, a structure of no universe parameters (a projection does not say the levels of the structure it takes apart): split by s's constructor, its parameters and fields fresh variables (StructuresSplit)."
+    match List.contains(ids, id)
+        false -> Option.None
+        true -> match Check.State.lookup(st, s)
+            Option.Some(Const.CInduct(iv)) -> match Bool.and(structureLike(iv), List.len(iv.head.params) == 0)
+                true -> etaCtor(st, id, iv.ctors)
+                false -> Option.None
+            _ -> Option.None
+
+verify etaBlock
+    etaBlock(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Names.anon(), 3, [3]) => Option.None
+    etaBlock(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Names.anon(), 3, []) => Option.None
+
+fn etaCtor(st: St, id: Int, ctors: List<Name>) -> Option<Blk>
+    ? "The split of a structure by its one constructor."
+    match ctors
+        [c] -> match Check.State.lookup(st, c)
+            Option.Some(Const.CCtor(kv)) -> Option.Some(Blk(id = id, params = kv.numParams, levels = [], rules = [RecRule(ctor = c, nfields = kv.numFields, rhs = Core.Exprs.bvar(0))], eta = true))
+            _ -> Option.None
+        _ -> Option.None
+
+verify etaCtor
+    etaCtor(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), 0, []) => Option.None
 
 fn recBlock(st: St, c: Option<Const>, ls: List<Level>, e: Expr, ids: List<Int>, fuel: Int) -> Result<RK, Fail>
     ? "A recursor of one motive and one to eight rules, neither K-like nor of a structure (DerivedRules), with its major premise there: a variable among ids is split on, another stuck major premise looked into."
@@ -3744,7 +3844,7 @@ fn majorBlock(m: RE, rv: Rec, ls: List<Level>, ids: List<Int>, fuel: Int) -> Res
     ? "A major premise that is one of the variables, or another stuck one looked into."
     match m.e
         Expr.FVar(_, id) -> match List.contains(ids, id)
-            true -> Result.Ok(RK(st = m.st, b = Option.Some(Blk(id = id, rv = rv, ls = ls))))
+            true -> Result.Ok(RK(st = m.st, b = Option.Some(Blk(id = id, params = rv.numParams, levels = ctorLevels(rv, ls), rules = rv.rules, eta = false))))
             false -> Result.Ok(RK(st = m.st, b = Option.None))
         _ -> blocker(m.st, m.e, ids, fuel - 1)
 
@@ -3755,20 +3855,20 @@ fn branchesOf(st: St, f: Expr, args: List<Expr>, ids: List<Int>, depth: Int, cou
     ? "A branch per rule left, in order: the variable as its constructor, at the recursor's levels less the motive's, applied to fresh variables for the parameters and fields, explored a level deeper. The split names the variable by its place from the last made, as a leaf's environment holds it."
     match rules
         [] -> Result.Ok(RD(st = st, ok = true, node = Guard.Split(List.len(ids) - 1 - posOf(ids, b.id, 0), List.reverse(acc)), count = count))
-        [r, ..rest] -> branchOf(freshVars(st, b.rv.numParams + r.nfields, []), Core.Exprs.cnst(r.ctor, ctorLevels(b.rv, b.ls)), f, args, ids, depth, count, b, rest, acc)
+        [r, ..rest] -> branchOf(freshVars(st, b.params + r.nfields, []), Core.Exprs.cnst(r.ctor, b.levels), f, args, ids, depth, count, b, rest, acc)
 
 verify branchesOf
-    Result.withDefault(branchesOf(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.natLit(1), [], [0], 0, 0, Blk(id = 0, rv = sampleRec(), ls = []), [], []), RD(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), ok = false, node = Guard.Leaf(Core.Exprs.bvar(0)), count = 0)).node => Guard.Split(0, [])
+    Result.withDefault(branchesOf(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.natLit(1), [], [0], 0, 0, Blk(id = 0, params = sampleRec().numParams, levels = [], rules = sampleRec().rules, eta = false), [], []), RD(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), ok = false, node = Guard.Leaf(Core.Exprs.bvar(0)), count = 0)).node => Guard.Split(0, [])
 
 fn branchOf(vs: RV, c: Expr, f: Expr, args: List<Expr>, ids: List<Int>, depth: Int, count: Int, b: Blk, rest: List<RecRule>, acc: List<Branch>) -> Result<RD, Fail>
     ? "One branch, then the rest; a branch that gives no rule ends the derivation."
     d = explore(vs.st, f, substAll(args, b.id, Core.Apps.mkApps(c, fvarsOf(vs.ids))), List.concat(ids, vs.ids), depth + 1, count)?
     match d.ok
         false -> Result.Ok(d)
-        true -> branchesOf(d.st, f, args, ids, depth, d.count, b, rest, List.prepend(Branch(ctor = Option.withDefault(Core.Apps.constName(c), Core.Names.anon()), levels = ctorLevels(b.rv, b.ls), nargs = List.len(vs.ids), node = d.node), acc))
+        true -> branchesOf(d.st, f, args, ids, depth, d.count, b, rest, List.prepend(Branch(ctor = Option.withDefault(Core.Apps.constName(c), Core.Names.anon()), levels = b.levels, nargs = List.len(vs.ids), node = d.node), acc))
 
 verify branchOf
-    Result.withDefault(branchOf(RV(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), ids = []), Core.Exprs.natLit(1), Core.Exprs.natLit(1), [], [], 0, 64, Blk(id = 0, rv = sampleRec(), ls = []), [], []), RD(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), ok = true, node = Guard.Leaf(Core.Exprs.bvar(0)), count = 0)).ok => false
+    Result.withDefault(branchOf(RV(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), ids = []), Core.Exprs.natLit(1), Core.Exprs.natLit(1), [], [], 0, 64, Blk(id = 0, params = sampleRec().numParams, levels = [], rules = sampleRec().rules, eta = false), [], []), RD(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), ok = true, node = Guard.Leaf(Core.Exprs.bvar(0)), count = 0)).ok => false
 
 fn ctorLevels(rv: Rec, ls: List<Level>) -> List<Level>
     ? "The constructor's levels from the recursor's: without the motive's level when it has one."
@@ -3820,6 +3920,7 @@ fn guardPick(st: St, g: Guard, binds: List<Clo>, ms: MS) -> Result<GP, Fail>
     match g
         Guard.Leaf(b) -> Result.Ok(GP(st = st, ms = ms, ok = true, body = b, env = binds))
         Guard.Split(i, bs) -> splitPick(st, bs, binds, matClo(nthClo(binds, i), ms))
+        Guard.Eta(i, br, other) -> etaPick(st, br, other, binds, matClo(nthClo(binds, i), ms))
 
 verify guardPick
     Result.withDefault(guardPick(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Guard.Leaf(Core.Exprs.bvar(0)), [], MS(next = 0, forced = {})), GP(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), ms = MS(next = 0, forced = {}), ok = false, body = Core.Exprs.natLit(0), env = [])).ok => true
@@ -3846,6 +3947,27 @@ fn branchPick(st: St, o: Option<Branch>, ls: List<Level>, args: List<Expr>, bind
 
 verify branchPick
     Result.withDefault(branchPick(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Option.Some(Branch(ctor = Check.Lits.natZero, levels = [], nargs = 0, node = Guard.Leaf(Core.Exprs.natLit(9)))), [], [], [], MS(next = 0, forced = {})), GP(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), ms = MS(next = 0, forced = {}), ok = false, body = Core.Exprs.natLit(0), env = [])).body => Core.Exprs.natLit(9)
+
+fn etaPick(st: St, br: Branch, other: Guard, binds: List<Clo>, x: MX) -> Result<GP, Fail>
+    ? "A structure split: the argument built, not reduced, as the recursor's rule takes a structure before eta; its constructor applied to all its arguments takes the branch with them, anything else goes on by the form found before the split (StructuresSplit)."
+    match etaArgs(x.e, br)
+        Option.Some(xs) -> guardPick(st, br.node, envOf(closedAll(xs, []), br.nargs, binds), x.ms)
+        Option.None -> guardPick(st, other, binds, x.ms)
+
+verify etaPick
+    Result.withDefault(etaPick(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Branch(ctor = Check.Lits.name2("P", "mk"), levels = [], nargs = 1, node = Guard.Leaf(Core.Exprs.bvar(0))), Guard.Leaf(Core.Exprs.natLit(5)), [], MX(e = Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("P", "mk"), []), Core.Exprs.natLit(4)), ms = MS(next = 0, forced = {}))), GP(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), ms = MS(next = 0, forced = {}), ok = false, body = Core.Exprs.natLit(0), env = [])).env => [Clo.Clo(-1, Core.Exprs.natLit(4), [])]
+    Result.withDefault(etaPick(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Branch(ctor = Check.Lits.name2("P", "mk"), levels = [], nargs = 1, node = Guard.Leaf(Core.Exprs.bvar(0))), Guard.Leaf(Core.Exprs.natLit(5)), [], MX(e = Core.Exprs.fvar(4), ms = MS(next = 0, forced = {}))), GP(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), ms = MS(next = 0, forced = {}), ok = false, body = Core.Exprs.natLit(0), env = [])).body => Core.Exprs.natLit(5)
+
+fn etaArgs(e: Expr, br: Branch) -> Option<List<Expr>>
+    ? "The arguments of e when it is the branch's constructor at its levels applied to all of them."
+    match Core.Apps.fnOf(e)
+        Expr.Const(_, n, ls) -> match Bool.and(Bool.and(n == br.ctor, ls == br.levels), Core.Apps.numArgs(e) == br.nargs)
+            true -> Option.Some(Core.Apps.argsOf(e))
+            false -> Option.None
+        _ -> Option.None
+
+verify etaArgs
+    etaArgs(Core.Exprs.fvar(1), Branch(ctor = Check.Lits.name2("P", "mk"), levels = [], nargs = 0, node = Guard.Leaf(Core.Exprs.bvar(0)))) => Option.None
 
 fn findBranch(bs: List<Branch>, n: Name) -> Option<Branch>
     ? "The branch of the constructor named n."
