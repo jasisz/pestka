@@ -52,7 +52,7 @@ record LD
     st: St
 
 fn bad(msg: String) -> Fail
-    ? "A kernel error: the declaration is rejected."
+    ? "A kernel error: the declaration is rejected. It carries no state, and with Kompot that is safe by where it can end up (ReadsOnTheChecker in Check.State): a rejection either reaches the declaration, which is then not accepted and needs no trace, or is swallowed where a rule's derivation or an eta branch gives up (ruleOf, etaBranch), which marks the declaration to be checked again (failedReads); attemptEnd and every other match passes it on."
     Fail.Reject(msg)
 
 verify bad
@@ -1712,7 +1712,7 @@ verify quotReady
 fn quotReduce(st: St, e: Expr) -> Result<RO, Fail>
     ? "Quot.lift f h (Quot.mk r a) reduces to f a, and Quot.ind likewise."
     match quotReady(st)
-        false -> Result.Ok(RO(o = Option.None, st = st))
+        false -> Result.Ok(RO(o = Option.None, st = Check.State.missed(st, Check.Lits.quot)))
         true -> match Core.Apps.fnOf(e)
             Expr.Const(_, Name.Str(Name.Str(Name.Anon, "Quot", _), "lift", _), _) -> quotApply(st, Core.Apps.argsOf(e), 5)
             Expr.Const(_, Name.Str(Name.Str(Name.Anon, "Quot", _), "ind", _), _) -> quotApply(st, Core.Apps.argsOf(e), 4)
@@ -2794,7 +2794,7 @@ verify tick
 fn attemptEnd(f: Fail, outer: Int, c: NatCtx, d: Int) -> Result<St, Fail>
     ? "The state an attempt ends with when it fails: past its own stop, or on anything that carries a state, the state it got to, with what was opened or switched on below set back as natOuter sets it and the enclosing stop outer in force again; what it found on the way (whnf results, steps, rules) is kept, being reductions. The stop of an enclosing attempt, a hand-up (-2) below an enclosing attempt, and a rejection or a decline, go on up."
     match f
-        Fail.Stopped(n, s) -> match Bool.and(outer >= 0, Bool.or(n == -2, n == outer))
+        Fail.Stopped(n, s) -> match Bool.or(n < -2, Bool.and(outer >= 0, Bool.or(n == -2, n == outer)))
             true -> Result.Err(Fail.Stopped(n, s))
             false -> Result.Ok(St.update(restored(s, c, d), stop = outer))
         Fail.Wants(_, s) -> Result.Ok(St.update(restored(s, c, d), stop = outer))
@@ -2985,6 +2985,7 @@ fn constGo(st: St, f: Expr, ls: List<Level>, c: Option<Const>, stack: List<Clo>,
         Option.Some(Const.CCtor) -> rigidGo(st, f, c, stack, ms, delta, cheapRec, cheapProj)
         Option.Some(Const.CInduct) -> rigidGo(st, f, c, stack, ms, delta, cheapRec, cheapProj)
         Option.Some(Const.CAxiom) -> rigidGo(st, f, c, stack, ms, delta, cheapRec, cheapProj)
+        Option.None -> natGo(Check.State.missedAt(st, f), f, c, stack, ms, delta, cheapRec, cheapProj)
         _ -> natGo(st, f, c, stack, ms, delta, cheapRec, cheapProj)
 
 verify constGo
@@ -3423,16 +3424,124 @@ fn unfoldGo(st: St, f: Expr, c: Option<Const>, stack: List<Clo>, ms: MS, cheapRe
     match st.fuel < 0
         true -> unfoldOn(tick(st)?, f, c, stack, ms, cheapRec, cheapProj)
         false -> match st.fuel == 0
-            true -> Result.Err(Fail.Decline("derivation out of fuel"))
+            true -> Result.Err(Fail.Stopped(-3, st))
             false -> unfoldOn(St.update(st, fuel = st.fuel - 1), f, c, stack, ms, cheapRec, cheapProj)
 
 fn unfoldOn(st: St, f: Expr, c: Option<Const>, stack: List<Clo>, ms: MS, cheapRec: Bool, cheapProj: Bool) -> Result<Go, Fail>
     ? "The unfolding itself, past the fuel of a derivation."
     match f
         Expr.Const(_, _, ls) -> match c
-            Option.Some(Const.CDefn(h, v, _, Safety.Safe, true)) -> hotGo(st, f, ls, c, h, v, stack, ms, cheapRec, cheapProj)
+            Option.Some(Const.CDefn(h, _, _, Safety.Safe, stored)) -> match st.kompot
+                Kompot.Off -> safeGo(st, stored, f, ls, c, h, stack, ms, cheapRec, cheapProj)
+                Kompot.On(_) -> reachedGo(reachesTraced(st, f), stored, f, ls, c, h, stack, ms, cheapRec, cheapProj)
             _ -> plainGo(st, f, ls, c, stack, ms, cheapRec, cheapProj)
         _ -> wholeGo(st, f, stack, ms)
+
+fn safeGo(st: St, reaches: Bool, f: Expr, ls: List<Level>, c: Option<Const>, h: Head, stack: List<Clo>, ms: MS, cheapRec: Bool, cheapProj: Bool) -> Result<Go, Fail>
+    ? "A safe definition whose value reaches a recursor is counted and may get a rule (DerivedRules); any other unfolds as it always does."
+    match reaches
+        true -> hotGo(st, f, ls, c, h, stack, ms, cheapRec, cheapProj)
+        false -> plainGo(st, f, ls, c, stack, ms, cheapRec, cheapProj)
+
+verify safeGo
+    Result.withDefault(safeGo(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), false, Core.Exprs.cnst(Check.Lits.name1("c"), []), [], Option.None, Head(name = Check.Lits.name1("c"), params = [], ty = Core.Exprs.sort(Level.Zero)), [], MS(next = 0, forced = {}), false, false), sampleGo()).run => false
+
+fn reachedGo(r: RB, stored: Bool, f: Expr, ls: List<Level>, c: Option<Const>, h: Head, stack: List<Clo>, ms: MS, cheapRec: Bool, cheapProj: Bool) -> Result<Go, Fail>
+    ? "With Kompot on, the definition goes by whether its value reaches a recursor as found through recorded opens (ReachedThroughOpens); a bit that disagrees with the one stored as it entered is a kernel bug, marked so that no Kompot file is written."
+    st = match r.b == stored
+        true -> r.st
+        false -> Check.State.reachMismatch(r.st)
+    safeGo(st, r.b, f, ls, c, h, stack, ms, cheapRec, cheapProj)
+
+verify reachedGo
+    Result.withDefault(reachedGo(RB(b = false, st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)), false, Core.Exprs.cnst(Check.Lits.name1("c"), []), [], Option.None, Head(name = Check.Lits.name1("c"), params = [], ty = Core.Exprs.sort(Level.Zero)), [], MS(next = 0, forced = {}), false, false), sampleGo()).run => false
+
+decision ReachedThroughOpens
+    date = "2026-12-05"
+    reason =
+        "Whether a definition's value reaches a recursor is stored as it"
+        "enters the environment (reachesRecursor), from its value and the"
+        "stored bit of the definition heading it: a fact about other"
+        "constants' values, which Kompot must see read. With Kompot on,"
+        "every safe definition the machine unfolds has the bit found again"
+        "through recorded opens of the values along its chain of heads"
+        "(reachesTraced), whichever the stored bit says and before the"
+        "machine branches on it, once per declaration and constant (bits 4"
+        "and 8 of the reads). The two must agree, since both come from the"
+        "same environment; one that does not is marked and no Kompot file"
+        "is written. A trap goes by the bit found, which is what the parts"
+        "K' lists give. A plain run keeps the stored bit and reads nothing."
+    chosen = "ReachedThroughOpens"
+    rejected = ["ReachStoredWithProvenance", "ReachExempt"]
+    impacts = [unfoldOn, reachedGo, reachesTraced]
+
+fn reachesTraced(st: St, f: Expr) -> RB
+    ? "Whether the safe definition f heads reaches a recursor, found through recorded opens and lookups (ReachedThroughOpens)."
+    match f
+        Expr.Const(_, n, _) -> reachesNamed(st, n, Check.State.lookup(st, n))
+        _ -> RB(b = false, st = st)
+
+verify reachesTraced
+    reachesTraced(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.natLit(0)).b => false
+
+fn reachesNamed(st: St, n: Name, c: Option<Const>) -> RB
+    ? "The definition n, found as c: what was found before in this declaration, else its value opened and its spine walked, and kept."
+    match Check.State.reachKnown(st, n)
+        Option.Some(b) -> RB(b = b, st = st)
+        Option.None -> match c
+            Option.Some(k) -> defnReaches(st, n, k)
+            Option.None -> RB(b = false, st = st)
+
+fn defnReaches(st: St, n: Name, k: Const) -> RB
+    ? "A definition's value opened and its spine walked, the answer kept; any other constant reaches nothing."
+    match k
+        Const.CDefn(_, _, _, _, _) -> reachKept(reachesOpened(Check.State.openValue(st, k)), n)
+        _ -> RB(b = false, st = st)
+
+verify defnReaches
+    defnReaches(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Names.anon(), Const.CAxiom(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.natLit(0)), false)).b => false
+
+verify reachesNamed
+    reachesNamed(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Names.anon(), Option.None).b => false
+
+fn reachKept(r: RB, n: Name) -> RB
+    ? "The answer for n kept for the rest of the declaration."
+    RB(b = r.b, st = Check.State.reachNoted(r.st, n, r.b))
+
+verify reachKept
+    reachKept(RB(b = true, st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)), Core.Names.anon()).b => true
+
+fn reachesOpened(o: RVO) -> RB
+    ? "The value's spine under its lambdas, as reachesRecursor walks it; no value (one a trap withheld) reaches nothing."
+    match o.r
+        Result.Ok(Option.Some(v)) -> spineTraced(o.st, peelLams(v, lamsUpTo(v, 1099511627776, 0)), lamsUpTo(v, 1099511627776, 0))
+        _ -> RB(b = false, st = o.st)
+
+verify reachesOpened
+    reachesOpened(RVO(r = Result.Ok(Option.None), st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe))).b => false
+
+fn spineTraced(st: St, b: Expr, n: Int) -> RB
+    ? "spineReaches through the checker's lookups and recorded opens: a recursor, or a definition that reaches one, at the head past projections, with a variable below n among its arguments; the definition's value is opened only when such an argument is there."
+    match b
+        Expr.Proj(_, _, _, x) -> spineTraced(st, x, n)
+        _ -> match Core.Apps.fnOf(b)
+            Expr.Const(_, c, _) -> match anyVar(Core.Apps.argsOf(b), n)
+                false -> RB(b = false, st = st)
+                true -> headReaches(st, c, Check.State.lookup(st, c))
+            _ -> RB(b = false, st = st)
+
+verify spineTraced
+    spineTraced(sampleSt(), Core.Exprs.bvar(0), 1).b => false
+
+fn headReaches(st: St, c: Name, k: Option<Const>) -> RB
+    ? "A recursor reaches; a definition reaches when its value does."
+    match k
+        Option.Some(Const.CRec(_)) -> RB(b = true, st = st)
+        Option.Some(Const.CDefn(_, _, _, _, _)) -> reachesNamed(st, c, k)
+        _ -> RB(b = false, st = st)
+
+verify headReaches
+    headReaches(sampleSt(), Core.Names.anon(), Option.None).b => false
 
 verify unfoldOn
     Result.withDefault(unfoldOn(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.cnst(Check.Lits.name1("c"), []), Option.None, [], MS(next = 0, forced = {}), false, false), Go(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), ms = MS(next = 0, forced = {}), run = true, t = Core.Exprs.cnst(Check.Lits.name1("c"), []), env = [], rest = [])).run => false
@@ -3556,7 +3665,7 @@ decision StructuresSplit
     rejected = ["ProjectionsAreLeaves", "StructuresSplitAtTheRoot"]
     impacts = [innerBlock, etaBlock, etaOf, etaBranch, etaFound, etaPick, guardPick]
 
-fn hotGo(st: St, f: Expr, ls: List<Level>, c: Option<Const>, h: Head, v: Expr, stack: List<Clo>, ms: MS, cheapRec: Bool, cheapProj: Bool) -> Result<Go, Fail>
+fn hotGo(st: St, f: Expr, ls: List<Level>, c: Option<Const>, h: Head, stack: List<Clo>, ms: MS, cheapRec: Bool, cheapProj: Bool) -> Result<Go, Fail>
     ? "A safe definition: by its rule when it has one, derived in this declaration or an earlier one (RulesCarried), and the call has the arguments it takes; else counted until hot (DerivedRules). Only a rule is checked to be f's own: another constant's count or refusal under the same key only moves f's derivation or leaves it without a rule."
     match Map.get(st.rules, Core.Exprs.hashKey(f))
         Option.Some((g, x)) -> match x
@@ -3564,45 +3673,91 @@ fn hotGo(st: St, f: Expr, ls: List<Level>, c: Option<Const>, h: Head, v: Expr, s
                 true -> fireGo(guardPick(st, r, envOf(stack, k, []), ms)?, f, ls, c, k, stack, cheapRec, cheapProj)
                 false -> plainGo(st, f, ls, c, stack, ms, cheapRec, cheapProj)
             _ -> plainGo(st, f, ls, c, stack, ms, cheapRec, cheapProj)
-        Option.None -> countedGo(st, f, ls, c, h, v, stack, ms, cheapRec, cheapProj)
+        Option.None -> countedGo(st, f, ls, c, h, stack, ms, cheapRec, cheapProj)
 
-fn countedGo(st: St, f: Expr, ls: List<Level>, c: Option<Const>, h: Head, v: Expr, stack: List<Clo>, ms: MS, cheapRec: Bool, cheapProj: Bool) -> Result<Go, Fail>
-    ? "A definition with no rule yet, counted in this declaration until hot, then derived."
+fn countedGo(st: St, f: Expr, ls: List<Level>, c: Option<Const>, h: Head, stack: List<Clo>, ms: MS, cheapRec: Bool, cheapProj: Bool) -> Result<Go, Fail>
+    ? "A definition with no rule yet, counted in this declaration until hot, then derived from its value, opened here (ValuesSealed in Check.State)."
     match Map.get(st.hot, Core.Exprs.hashKey(f))
         Option.Some((_, Hot.Count(n))) -> match n + 1 >= 32
-            true -> deriveGo(st, f, ls, c, h, v, lamsUpTo(v, 17, 0), stack, ms, cheapRec, cheapProj)
+            true -> deriveOpened(openOf(st, c), f, ls, c, h, stack, ms, cheapRec, cheapProj)
             false -> plainGo(St.update(st, hot = Map.set(st.hot, Core.Exprs.hashKey(f), (f, Hot.Count(n + 1)))), f, ls, c, stack, ms, cheapRec, cheapProj)
         _ -> plainGo(St.update(st, hot = Map.set(st.hot, Core.Exprs.hashKey(f), (f, Hot.Count(1)))), f, ls, c, stack, ms, cheapRec, cheapProj)
 
 verify countedGo
-    Result.withDefault(countedGo(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.cnst(Check.Lits.name1("c"), []), [], Option.None, Head(name = Check.Lits.name1("c"), params = [], ty = Core.Exprs.sort(Level.Zero)), Core.Exprs.natLit(1), [], MS(next = 0, forced = {}), false, false), Go(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), ms = MS(next = 0, forced = {}), run = true, t = Core.Exprs.natLit(0), env = [], rest = [])).run => false
+    Result.withDefault(countedGo(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.cnst(Check.Lits.name1("c"), []), [], Option.None, Head(name = Check.Lits.name1("c"), params = [], ty = Core.Exprs.sort(Level.Zero)), [], MS(next = 0, forced = {}), false, false), Go(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), ms = MS(next = 0, forced = {}), run = true, t = Core.Exprs.natLit(0), env = [], rest = [])).run => false
 
 verify hotGo
-    Result.withDefault(hotGo(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.cnst(Check.Lits.name1("c"), []), [], Option.None, Head(name = Check.Lits.name1("c"), params = [], ty = Core.Exprs.sort(Level.Zero)), Core.Exprs.natLit(1), [], MS(next = 0, forced = {}), false, false), Go(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), ms = MS(next = 0, forced = {}), run = true, t = Core.Exprs.natLit(0), env = [], rest = [])).run => false
+    Result.withDefault(hotGo(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.cnst(Check.Lits.name1("c"), []), [], Option.None, Head(name = Check.Lits.name1("c"), params = [], ty = Core.Exprs.sort(Level.Zero)), [], MS(next = 0, forced = {}), false, false), Go(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), ms = MS(next = 0, forced = {}), run = true, t = Core.Exprs.natLit(0), env = [], rest = [])).run => false
 
-fn deriveGo(st: St, f: Expr, ls: List<Level>, c: Option<Const>, h: Head, v: Expr, k: Int, stack: List<Clo>, ms: MS, cheapRec: Bool, cheapProj: Bool) -> Result<Go, Fail>
-    ? "The rule of a definition with one to sixteen leading lambdas, at its own number of levels, neither a casesOn nor a Nat operation computed on literals, kept; none is derived inside a derivation."
+fn openOf(st: St, c: Option<Const>) -> RVO
+    ? "The value of the constant found, if any, opened (ValuesSealed in Check.State)."
+    match c
+        Option.Some(k) -> Check.State.openValue(st, k)
+        Option.None -> RVO(r = Result.Ok(Option.None), st = st)
+
+verify openOf
+    openOf(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Option.None).r => Result.Ok(Option.None)
+
+fn deriveOpened(o: RVO, f: Expr, ls: List<Level>, c: Option<Const>, h: Head, stack: List<Clo>, ms: MS, cheapRec: Bool, cheapProj: Bool) -> Result<Go, Fail>
+    ? "The rule derived for the value opened; without one (a trap withheld it) the definition unfolds as it always does."
+    match o.r
+        Result.Ok(Option.Some(v)) -> deriveGo(o.st, f, ls, c, h, lamsUpTo(v, 17, 0), stack, ms, cheapRec, cheapProj)
+        Result.Ok(Option.None) -> plainGo(o.st, f, ls, c, stack, ms, cheapRec, cheapProj)
+        Result.Err(w) -> Result.Err(Fail.Wants(w, o.st))
+
+verify deriveOpened
+    Result.withDefault(deriveOpened(RVO(r = Result.Ok(Option.None), st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)), Core.Exprs.cnst(Check.Lits.name1("c"), []), [], Option.None, Head(name = Check.Lits.name1("c"), params = [], ty = Core.Exprs.sort(Level.Zero)), [], MS(next = 0, forced = {}), false, false), sampleGo()).run => false
+
+fn deriveGo(st: St, f: Expr, ls: List<Level>, c: Option<Const>, h: Head, k: Int, stack: List<Clo>, ms: MS, cheapRec: Bool, cheapProj: Bool) -> Result<Go, Fail>
+    ? "The rule of a definition with one to sixteen leading lambdas, at its own number of levels, neither a casesOn nor a Nat operation computed on literals, kept; none is derived inside a derivation. What the derivation read is handed back to the checker, whatever it gave (ReadsOnTheChecker in Check.State)."
     ok = Bool.and(Bool.and(Bool.and(k > 0, k <= 16), st.fuel < 0), Bool.and(Bool.not(Bool.or(natComputed(f), casesNamed(h.name))), List.len(h.params) == List.len(ls)))
-    match ruleOf(ok, st, f, k)
-        Result.Ok(r) -> hotGo(St.update(st, rules = Map.set(st.rules, Core.Exprs.hashKey(f), (f, r))), f, ls, c, h, v, stack, ms, cheapRec, cheapProj)
-        Result.Err(w) -> Result.Err(Fail.Wants(w, st))
+    d = ruleOf(ok, st, f, k)
+    match d.r
+        Result.Ok(r) -> hotGo(St.update(Check.State.readsWith(st, d.k), rules = Map.set(st.rules, Core.Exprs.hashKey(f), (f, r))), f, ls, c, h, stack, ms, cheapRec, cheapProj)
+        Result.Err(w) -> Result.Err(Fail.Wants(w, Check.State.readsWith(st, d.k)))
 
 verify deriveGo
-    Result.withDefault(deriveGo(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.cnst(Check.Lits.name1("c"), []), [], Option.None, Head(name = Check.Lits.name1("c"), params = [], ty = Core.Exprs.sort(Level.Zero)), Core.Exprs.natLit(1), 0, [], MS(next = 0, forced = {}), false, false), Go(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), ms = MS(next = 0, forced = {}), run = true, t = Core.Exprs.natLit(0), env = [], rest = [])).run => false
+    Result.withDefault(deriveGo(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.cnst(Check.Lits.name1("c"), []), [], Option.None, Head(name = Check.Lits.name1("c"), params = [], ty = Core.Exprs.sort(Level.Zero)), 0, [], MS(next = 0, forced = {}), false, false), Go(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), ms = MS(next = 0, forced = {}), run = true, t = Core.Exprs.natLit(0), env = [], rest = [])).run => false
 
-fn ruleOf(ok: Bool, st: St, f: Expr, k: Int) -> Result<Hot, Spot>
-    ? "When ok, the rule derived on a state of its own (derivingState), if the derivation ends within its bounds and unfolded more than once per form it met; otherwise never one (RulesThatSave). A derivation that wants a proof block gives where it lies, so that the declaration is checked again with it rather than left with no rule (WantedBlocksStopTheCheck in Check.State)."
+record RR
+    r: Result<Hot, Spot>
+    k: Kompot
+
+fn ruleOf(ok: Bool, st: St, f: Expr, k: Int) -> RR
+    ? "When ok, the rule derived on a state of its own (derivingState), if the derivation ends within its bounds and unfolded more than once per form it met; otherwise never one (RulesThatSave). A derivation that wants a proof block gives where it lies, so that the declaration is checked again with it rather than left with no rule (WantedBlocksStopTheCheck in Check.State). With it, whatever the derivation gave, what it read (failedReads), for the checker it was derived for."
     match ok
-        false -> Result.Ok(Hot.Never)
-        true -> match deriveRule(derivingState(st), f, k)
-            Result.Ok(d) -> match Bool.and(d.ok, 4096 - d.st.fuel > d.count)
-                true -> Result.Ok(Hot.Rule(k, d.node))
-                false -> Result.Ok(Hot.Never)
-            Result.Err(Fail.Wants(w, _)) -> Result.Err(w)
-            Result.Err(_) -> Result.Ok(Hot.Never)
+        false -> RR(r = Result.Ok(Hot.Never), k = st.kompot)
+        true -> ruled(deriveRule(derivingState(st), f, k), st, k)
 
 verify ruleOf
-    ruleOf(false, Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.natLit(1), 1) => Result.Ok(Hot.Never)
+    ruleOf(false, Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.natLit(1), 1).r => Result.Ok(Hot.Never)
+
+fn ruled(r: Result<RD, Fail>, st: St, k: Int) -> RR
+    ? "What a derivation gave, with what it read."
+    match r
+        Result.Ok(d) -> match Bool.and(d.ok, 4096 - d.st.fuel > d.count)
+            true -> RR(r = Result.Ok(Hot.Rule(k, d.node)), k = d.st.kompot)
+            false -> RR(r = Result.Ok(Hot.Never), k = d.st.kompot)
+        Result.Err(Fail.Wants(w, s)) -> RR(r = Result.Err(w), k = s.kompot)
+        Result.Err(e) -> RR(r = Result.Ok(Hot.Never), k = failedReads(e, st))
+
+verify ruled
+    ruled(Result.Err(Fail.Reject("x")), Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), 1).r => Result.Ok(Hot.Never)
+
+fn failedReads(e: Fail, st: St) -> Kompot
+    ? "The reads of an attempt that failed, started from st: the state the failure carries holds every read st did and those of the attempt; a failure without a state lost the attempt's, so the declaration is marked to be checked again, never carried (ReadsOnTheChecker in Check.State)."
+    match e
+        Fail.Wants(_, s) -> s.kompot
+        Fail.Deep(_, s) -> s.kompot
+        Fail.Stopped(_, s) -> s.kompot
+        Fail.Reject(_) -> Check.State.recheck(st).kompot
+        Fail.Decline(_) -> Check.State.recheck(st).kompot
+
+verify failedReads
+    failedReads(Fail.Reject("x"), Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)) => Kompot.Off
+
+verify ruleOf
+    ruleOf(false, Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.natLit(1), 1).r => Result.Ok(Hot.Never)
 
 fn reachesRecursor(env: Env, v: Expr) -> Bool
     ? "Whether a definition's value, under its lambdas, is headed, through projections, by a recursor or by a definition that is, applied to one of those lambdas' variables: read once as the definition enters the environment. Only such a definition is counted and gets a rule (DerivedRules); any other unfolds as it did without them."
@@ -3648,7 +3803,7 @@ verify natComputed
 
 fn derivingState(st: St) -> St
     ? "A checker for a derivation: st's environment, local context and counter of variables, empty caches, and fuel for 4096 unfoldings."
-    St.update(Check.State.fresh(st.env, st.params, st.safety), upTo = st.upTo, block = st.block, lctx = st.lctx, next = st.next, topLevel = st.topLevel, checkParams = st.checkParams, eager = st.eager, open = st.open, opened = st.opened, limits = st.limits, kinds = st.kinds, kindCounts = st.kindCounts, kindsOpen = st.kindsOpen, fuel = 4096)
+    St.update(Check.State.fresh(st.env, st.params, st.safety), upTo = st.upTo, block = st.block, lctx = st.lctx, next = st.next, topLevel = st.topLevel, checkParams = st.checkParams, eager = st.eager, open = st.open, opened = st.opened, limits = st.limits, kinds = st.kinds, kindCounts = st.kindCounts, kindsOpen = st.kindsOpen, fuel = 4096, kompot = st.kompot)
 
 verify derivingState
     derivingState(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)).fuel => 4096
@@ -3759,12 +3914,12 @@ fn etaBranch(vs: RV, c: Expr, b: Expr, f: Expr, args: List<Expr>, ids: List<Int>
     ? "The constructor's branch, or b alone: also when the branch ends the derivation (out of fuel, say), which then goes on from where it was before the branch; only a proof block wanted stops it."
     match explore(vs.st, f, substAll(args, x.id, Core.Apps.mkApps(c, fvarsOf(vs.ids))), List.concat(ids, vs.ids), depth + 1, count)
         Result.Ok(d) -> Result.Ok(etaFound(d, vs, c, b, ids, depth, count, x))
-        Result.Err(_) -> Result.Ok(leafAt(vs.st, b, depth, count))
+        Result.Err(e) -> Result.Ok(leafAt(Check.State.readsWith(vs.st, failedReads(e, vs.st)), b, depth, count))
 
 fn etaFound(d: RD, vs: RV, c: Expr, b: Expr, ids: List<Int>, depth: Int, count: Int, x: Blk) -> RD
     ? "The split when the branch gives a rule that saves on its own, unfolding more than once per form it met (RulesThatSave); otherwise b alone, the derivation going on from where it was before the branch, so that a rule is kept or refused as it was without the split."
     match Bool.and(d.ok, vs.st.fuel - d.st.fuel > d.count - count)
-        false -> leafAt(vs.st, b, depth, count)
+        false -> leafAt(Check.State.readsWith(vs.st, d.st.kompot), b, depth, count)
         true -> RD(st = d.st, ok = true, node = Guard.Eta(List.len(ids) - 1 - posOf(ids, x.id, 0), Branch(ctor = Option.withDefault(Core.Apps.constName(c), Core.Names.anon()), levels = x.levels, nargs = List.len(vs.ids), node = d.node), Guard.Leaf(b)), count = d.count)
 
 verify etaFound
@@ -3992,11 +4147,18 @@ verify findBranch
 fn bareGo(st: St, f: Expr, c: Option<Const>, stack: List<Clo>, ms: MS) -> Result<Go, Fail>
     ? "A constant without levels: a value takes the waiting arguments; anything else is stuck."
     match c
-        Option.Some(k) -> match unfoldValue(st, c, [])
-            Result.Ok(Option.Some(v)) -> Result.Ok(bareOnGo(st, f, Check.State.headOf(k), v, lamsUpTo(v, List.len(stack), 0), stack, ms))
-            Result.Ok(Option.None) -> Result.Ok(stuckGo(st, f, stack, ms))
-            Result.Err(s) -> Result.Err(Fail.Wants(s, st))
+        Option.Some(k) -> bareOpened(unfoldValue(st, c, []), f, Check.State.headOf(k), stack, ms)
         Option.None -> Result.Ok(stuckGo(st, f, stack, ms))
+
+fn bareOpened(u: RVO, f: Expr, h: Head, stack: List<Clo>, ms: MS) -> Result<Go, Fail>
+    ? "The value opened takes the waiting arguments; without one stuck; a block not held wanted."
+    match u.r
+        Result.Ok(Option.Some(v)) -> Result.Ok(bareOnGo(u.st, f, h, v, lamsUpTo(v, List.len(stack), 0), stack, ms))
+        Result.Ok(Option.None) -> Result.Ok(stuckGo(u.st, f, stack, ms))
+        Result.Err(s) -> Result.Err(Fail.Wants(s, u.st))
+
+verify bareOpened
+    Result.withDefault(bareOpened(RVO(r = Result.Ok(Option.None), st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)), Core.Exprs.cnst(Check.Lits.name1("c"), []), Head(name = Check.Lits.name1("c"), params = [], ty = Core.Exprs.sort(Level.Zero)), [], MS(next = 0, forced = {})), sampleGo()).run => false
 
 verify bareGo
     Result.withDefault(bareGo(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.cnst(Check.Lits.name1("c"), []), Option.None, [], MS(next = 0, forced = {})), sampleGo()).run => false
@@ -4020,11 +4182,18 @@ verify bodyGo
 fn atGo(st: St, f: Expr, ls: List<Level>, c: Option<Const>, stack: List<Clo>, ms: MS, cheapRec: Bool, cheapProj: Bool) -> Result<Go, Fail>
     ? "A constant at levels: a definition or theorem with a value goes by its shape."
     match c
-        Option.Some(k) -> match Check.State.valueIn(st, k)
-            Result.Ok(Option.Some(v)) -> casesGo(st, f, Check.State.headOf(k), v, ls, stack, ms, cheapRec, cheapProj)
-            Result.Ok(Option.None) -> wholeGo(st, f, stack, ms)
-            Result.Err(s) -> Result.Err(Fail.Wants(s, st))
+        Option.Some(k) -> atOpened(Check.State.openValue(st, k), f, Check.State.headOf(k), ls, stack, ms, cheapRec, cheapProj)
         Option.None -> wholeGo(st, f, stack, ms)
+
+fn atOpened(o: RVO, f: Expr, h: Head, ls: List<Level>, stack: List<Clo>, ms: MS, cheapRec: Bool, cheapProj: Bool) -> Result<Go, Fail>
+    ? "The value opened (ValuesSealed in Check.State): by the constant's shape; without one stuck; a block not held wanted."
+    match o.r
+        Result.Ok(Option.Some(v)) -> casesGo(o.st, f, h, v, ls, stack, ms, cheapRec, cheapProj)
+        Result.Ok(Option.None) -> wholeGo(o.st, f, stack, ms)
+        Result.Err(s) -> Result.Err(Fail.Wants(s, o.st))
+
+verify atOpened
+    Result.withDefault(atOpened(RVO(r = Result.Ok(Option.None), st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)), Core.Exprs.cnst(Check.Lits.name1("c"), []), Head(name = Check.Lits.name1("c"), params = [], ty = Core.Exprs.sort(Level.Zero)), [], [], MS(next = 0, forced = {}), false, false), sampleGo()).run => false
 
 verify atGo
     Result.withDefault(atGo(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.cnst(Check.Lits.name1("c"), []), [Level.Zero], Option.None, [], MS(next = 0, forced = {}), false, false), Go(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), ms = MS(next = 0, forced = {}), run = true, t = Core.Exprs.cnst(Check.Lits.name1("c"), []), env = [], rest = [])).run => false
@@ -4621,7 +4790,14 @@ fn peeledBody(st: St, f: Expr, h: Head, v: Expr, k: Int, ls: List<Level>) -> RE
     ? "The value under its first k lambdas at the levels, from the unfolding cache or instantiated now and kept there for the constant under its key at k, made without building a term (KeysUnbuilt)."
     match Check.State.cacheGetAt(st.unfoldCache, Core.Exprs.keyAt(f, k), f)
         Option.Some(b) -> RE(e = b, st = st)
-        Option.None -> keptAt(st, Core.Exprs.keyAt(f, k), f, inlined(st, Core.Subst.instLevelParams(peelLams(v, k), h.params, ls), 4))
+        Option.None -> keptInlined(inlined(st, Core.Subst.instLevelParams(peelLams(v, k), h.params, ls), 4), Core.Exprs.keyAt(f, k), f)
+
+fn keptInlined(r: RE, k: Core.Exprs.Key, f: Expr) -> RE
+    ? "The body with its matcher inlined kept in the unfolding cache (keptAt), on the state that opened the matcher's value."
+    keptAt(r.st, k, f, r.e)
+
+verify keptInlined
+    keptInlined(RE(e = Core.Exprs.natLit(1), st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)), Core.Exprs.keyAt(Core.Exprs.natLit(9), 1), Core.Exprs.natLit(9)).e => Core.Exprs.natLit(1)
 
 verify peeledBody
     peeledBody(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.natLit(1), Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.sort(Level.Zero)), Core.Exprs.bvar(0), 0, []).e => Core.Exprs.bvar(0)
@@ -4654,46 +4830,79 @@ decision MatchersInlined
     rejected = ["MatchersUnfoldedAtEveryCall"]
     impacts = [peeledBody, inlined, atomBetas, bareGo, bareOnGo]
 
-fn inlined(st: St, e: Expr, fuel: Int) -> Expr
-    ? "A body under its leading lambdas with a matcher at its head unfolded into it, at most fuel times, the redexes this leaves on atoms reduced (MatchersInlined); a body without one is kept as it is."
-    Option.withDefault(inlinedIn(st, e, fuel), e)
+fn inlined(st: St, e: Expr, fuel: Int) -> RE
+    ? "A body under its leading lambdas with a matcher at its head unfolded into it, at most fuel times, the redexes this leaves on atoms reduced (MatchersInlined); a body without one is kept as it is. The matcher's value is opened on st (ValuesSealed in Check.State)."
+    r = inlinedIn(st, e, fuel)
+    RE(e = Option.withDefault(r.o, e), st = r.st)
 
 verify inlined
-    inlined(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name1("match_1"), []), Core.Exprs.bvar(0)), 4) => Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name1("match_1"), []), Core.Exprs.bvar(0))
+    inlined(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name1("match_1"), []), Core.Exprs.bvar(0)), 4).e => Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name1("match_1"), []), Core.Exprs.bvar(0))
 
-fn inlinedIn(st: St, e: Expr, fuel: Int) -> Option<Expr>
+fn inlinedIn(st: St, e: Expr, fuel: Int) -> RO
     ? "The body with the matcher unfolded into it, or None when there is none to unfold."
     match e
-        Expr.Lam(_, t, b) -> lamAround(t, inlinedIn(st, b, fuel))
+        Expr.Lam(_, t, b) -> lamAroundOf(t, inlinedIn(st, b, fuel))
         _ -> match fuel > 0
             true -> inlinedAt(st, e, Core.Apps.fnOf(e), fuel)
-            false -> Option.None
+            false -> RO(o = Option.None, st = st)
+
+fn lamAroundOf(t: Expr, r: RO) -> RO
+    ? "lamAround on what was found, with its state."
+    RO(o = lamAround(t, r.o), st = r.st)
+
+verify lamAroundOf
+    lamAroundOf(Core.Exprs.sort(Level.Zero), RO(o = Option.None, st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe))).o => Option.None
 
 verify inlinedIn
-    inlinedIn(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.bvar(0), 4) => Option.None
+    inlinedIn(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.bvar(0), 4).o => Option.None
 
-fn inlinedAt(st: St, e: Expr, head: Expr, fuel: Int) -> Option<Expr>
+fn inlinedAt(st: St, e: Expr, head: Expr, fuel: Int) -> RO
     ? "A matcher at the head is unfolded when it is a safe definition at its levels with an argument for each of its lambdas; any other head stays."
     match head
         Expr.Const(_, n, ls) -> match matcherNamed(n)
             true -> matcherInto(st, e, Check.State.lookup(st, n), ls, fuel)
-            false -> Option.None
-        _ -> Option.None
+            false -> RO(o = Option.None, st = st)
+        _ -> RO(o = Option.None, st = st)
 
 verify inlinedAt
-    inlinedAt(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.bvar(0), Core.Exprs.bvar(0), 4) => Option.None
+    inlinedAt(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.bvar(0), Core.Exprs.bvar(0), 4).o => Option.None
 
-fn matcherInto(st: St, e: Expr, c: Option<Const>, ls: List<Level>, fuel: Int) -> Option<Expr>
+fn matcherInto(st: St, e: Expr, c: Option<Const>, ls: List<Level>, fuel: Int) -> RO
     ? "The matcher's value at the levels takes e's arguments."
     match c
-        Option.Some(Const.CDefn(h, v, _, Safety.Safe, _)) -> match Bool.and(List.len(h.params) == List.len(ls), lamsUpTo(v, Core.Apps.numArgs(e) + 1, 0) <= Core.Apps.numArgs(e))
-            true -> Option.Some(inlined(st, atomBetas(beta(Core.Subst.instLevelParams(v, h.params, ls), Core.Apps.argsOf(e), [])), fuel - 1))
-            false -> Option.None
-        _ -> Option.None
+        Option.Some(k) -> matcherOf(st, e, k, ls, fuel)
+        Option.None -> RO(o = Option.None, st = st)
+
+fn matcherOf(st: St, e: Expr, k: Const, ls: List<Level>, fuel: Int) -> RO
+    ? "A safe definition's value opened (ValuesSealed in Check.State)."
+    match k
+        Const.CDefn(h, _, _, Safety.Safe, _) -> matcherOpened(Check.State.openValue(st, k), e, h, ls, fuel)
+        _ -> RO(o = Option.None, st = st)
+
+verify matcherOf
+    matcherOf(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.bvar(0), Const.CAxiom(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.sort(Level.Zero)), false), [], 4).o => Option.None
+
+fn matcherOpened(o: RVO, e: Expr, h: Head, ls: List<Level>, fuel: Int) -> RO
+    ? "The value, when it is at its levels with an argument for each of its lambdas, takes e's arguments."
+    match o.r
+        Result.Ok(Option.Some(v)) -> match Bool.and(List.len(h.params) == List.len(ls), lamsUpTo(v, Core.Apps.numArgs(e) + 1, 0) <= Core.Apps.numArgs(e))
+            true -> foundOf(inlined(o.st, atomBetas(beta(Core.Subst.instLevelParams(v, h.params, ls), Core.Apps.argsOf(e), [])), fuel - 1))
+            false -> RO(o = Option.None, st = o.st)
+        _ -> RO(o = Option.None, st = o.st)
+
+verify matcherOpened
+    matcherOpened(RVO(r = Result.Ok(Option.None), st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)), Core.Exprs.bvar(0), Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.sort(Level.Zero)), [], 4).o => Option.None
+
+fn foundOf(r: RE) -> RO
+    ? "A term found, as an option."
+    RO(o = Option.Some(r.e), st = r.st)
+
+verify foundOf
+    foundOf(RE(e = Core.Exprs.bvar(0), st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe))).o => Option.Some(Core.Exprs.bvar(0))
 
 verify matcherInto
-    matcherInto(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.bvar(0), Option.None, [], 4) => Option.None
-    matcherInto(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name1("m"), []), Core.Exprs.bvar(3)), Option.Some(Const.CDefn(Head(name = Check.Lits.name1("m"), params = [], ty = Core.Exprs.sort(Level.Zero)), Core.Exprs.lam(Core.Names.anon(), Core.Exprs.sort(Level.Zero), Core.Exprs.app(Core.Exprs.lam(Core.Names.anon(), Core.Exprs.sort(Level.Zero), Core.Exprs.bvar(0), Binder.Default), Core.Exprs.bvar(0)), Binder.Default), Hints.Abbrev, Safety.Safe, false)), [], 4) => Option.Some(Core.Exprs.bvar(3))
+    matcherInto(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.bvar(0), Option.None, [], 4).o => Option.None
+    matcherInto(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name1("m"), []), Core.Exprs.bvar(3)), Option.Some(Const.CDefn(Head(name = Check.Lits.name1("m"), params = [], ty = Core.Exprs.sort(Level.Zero)), Check.State.seal(Core.Exprs.lam(Core.Names.anon(), Core.Exprs.sort(Level.Zero), Core.Exprs.app(Core.Exprs.lam(Core.Names.anon(), Core.Exprs.sort(Level.Zero), Core.Exprs.bvar(0), Binder.Default), Core.Exprs.bvar(0)), Binder.Default)), Check.State.sealHints(Hints.Abbrev), Safety.Safe, false)), [], 4).o => Option.Some(Core.Exprs.bvar(3))
 
 fn matcherNamed(n: Name) -> Bool
     ? "A name a matcher has, match_ and its number."
@@ -5877,9 +6086,7 @@ fn unfoldConst(st: St, f: Expr) -> Result<RO, Fail>
     ? "The instantiated value of a constant. A value at universe levels is remembered for the rest of the declaration, since instantiating the levels walks the whole value each time."
     match f
         Expr.Const(_, n, ls) -> match ls
-            [] -> match unfoldValue(st, Check.State.lookup(st, n), ls)
-                Result.Ok(o) -> Result.Ok(RO(o = o, st = st))
-                Result.Err(s) -> Result.Err(Fail.Wants(s, st))
+            [] -> roOpened(unfoldNamed(st, n, Check.State.lookup(st, n), ls))
             _ -> unfoldCached(st, f, n, ls, Check.State.cacheGet(st.unfoldCache, f))
         _ -> Result.Ok(RO(o = Option.None, st = st))
 
@@ -5891,9 +6098,25 @@ fn unfoldCached(st: St, f: Expr, n: Name, ls: List<Level>, hit: Option<Expr>) ->
     ? "A remembered value, or the value instantiated now and remembered."
     match hit
         Option.Some(v) -> Result.Ok(RO(o = Option.Some(v), st = st))
-        Option.None -> match unfoldValue(st, Check.State.lookup(st, n), ls)
-            Result.Ok(o) -> Result.Ok(unfoldStore(st, f, o))
-            Result.Err(s) -> Result.Err(Fail.Wants(s, st))
+        Option.None -> storedOpened(unfoldNamed(st, n, Check.State.lookup(st, n), ls), f)
+
+fn roOpened(u: RVO) -> Result<RO, Fail>
+    ? "A value opened, or the block it wants."
+    match u.r
+        Result.Ok(o) -> Result.Ok(RO(o = o, st = u.st))
+        Result.Err(s) -> Result.Err(Fail.Wants(s, u.st))
+
+verify roOpened
+    roOf(roOpened(RVO(r = Result.Ok(Option.None), st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)))) => Option.None
+
+fn storedOpened(u: RVO, f: Expr) -> Result<RO, Fail>
+    ? "A value opened and remembered under its constant, or the block it wants."
+    match u.r
+        Result.Ok(o) -> Result.Ok(unfoldStore(u.st, f, o))
+        Result.Err(s) -> Result.Err(Fail.Wants(s, u.st))
+
+verify storedOpened
+    roOf(storedOpened(RVO(r = Result.Ok(Option.None), st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)), Core.Exprs.natLit(1))) => Option.None
 
 verify unfoldCached
     roOf(unfoldCached(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.cnst(Core.Names.anon(), [Level.Zero]), Core.Names.anon(), [Level.Zero], Option.Some(Core.Exprs.natLit(1)))) => Option.Some(Core.Exprs.natLit(1))
@@ -5907,17 +6130,32 @@ fn unfoldStore(st: St, f: Expr, v: Option<Expr>) -> RO
 verify unfoldStore
     Core.Cache.size(unfoldStore(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.cnst(Core.Names.anon(), []), Option.Some(Core.Exprs.natLit(1))).st.unfoldCache) => 1
 
-fn unfoldValue(st: St, c: Option<Const>, ls: List<Level>) -> Result<Option<Expr>, Spot>
-    ? "Value at the given levels, when the counts agree; for a theorem whose block st does not hold, where it lies: the caller wants it with the checker it holds, which this function only reads (WantedBlocksStopTheCheck in Check.State)."
+fn unfoldNamed(st: St, n: Name, c: Option<Const>, ls: List<Level>) -> RVO
+    ? "unfoldValue of n found as c; n not found is missed (a trap fires when a plain check would have found it, ReadsOnTheChecker in Check.State)."
     match c
-        Option.None -> Result.Ok(Option.None)
-        Option.Some(k) -> match Check.State.valueIn(st, k)
-            Result.Ok(Option.Some(v)) -> Result.Ok(valueAt(Check.State.headOf(k), v, ls))
-            Result.Ok(Option.None) -> Result.Ok(Option.None)
-            Result.Err(s) -> Result.Err(s)
+        Option.None -> RVO(r = Result.Ok(Option.None), st = Check.State.missed(st, n))
+        _ -> unfoldValue(st, c, ls)
+
+verify unfoldNamed
+    unfoldNamed(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Names.anon(), Option.None, []).r => Result.Ok(Option.None)
+
+fn unfoldValue(st: St, c: Option<Const>, ls: List<Level>) -> RVO
+    ? "Value at the given levels, when the counts agree, opened on st (ValuesSealed in Check.State); for a theorem whose block st does not hold, where it lies: the caller wants it with the checker handed back (WantedBlocksStopTheCheck in Check.State)."
+    match c
+        Option.None -> RVO(r = Result.Ok(Option.None), st = st)
+        Option.Some(k) -> valueAtOpened(Check.State.openValue(st, k), Check.State.headOf(k), ls)
+
+fn valueAtOpened(o: RVO, h: Head, ls: List<Level>) -> RVO
+    ? "The value opened, at the levels."
+    match o.r
+        Result.Ok(Option.Some(v)) -> RVO(r = Result.Ok(valueAt(h, v, ls)), st = o.st)
+        _ -> o
+
+verify valueAtOpened
+    valueAtOpened(RVO(r = Result.Ok(Option.Some(Core.Exprs.bvar(0))), st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)), Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), []).r => Result.Ok(Option.Some(Core.Exprs.bvar(0)))
 
 verify unfoldValue
-    unfoldValue(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Option.None, []) => Result.Ok(Option.None)
+    unfoldValue(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Option.None, []).r => Result.Ok(Option.None)
 
 fn valueAt(h: Head, v: Expr, ls: List<Level>) -> Option<Expr>
     ? "Instantiates the universe parameters."
@@ -6053,7 +6291,7 @@ verify reduceNatIn
 fn natSucc(a: RE) -> Result<RO, Fail>
     ? "succ of a literal, refused past the size bound as the reference refuses it (NatSizeAsReference in Check.Lits)."
     match Check.Lits.natValue(a.e)
-        Option.Some(n) -> Result.Ok(RO(o = Option.Some(Check.Lits.succOf(n)?), st = a.st))
+        Option.Some(n) -> litOf(Check.Lits.succOf(n), a.st)
         Option.None -> Result.Ok(RO(o = Option.None, st = a.st))
 
 verify natSucc
@@ -6081,7 +6319,26 @@ fn natSecond(y: RE, op: String, va: Int) -> Result<RO, Fail>
     ? "The second argument as a literal, then the operation."
     match Check.Lits.natValue(y.e)
         Option.None -> Result.Ok(RO(o = Option.None, st = y.st))
-        Option.Some(vb) -> Result.Ok(RO(o = Option.Some(Check.Lits.natOp(op, va, vb)?), st = y.st))
+        Option.Some(vb) -> litOf(Check.Lits.natOp(op, va, vb), y.st)
+
+fn litOf(r: Result<Expr, Fail>, st: St) -> Result<RO, Fail>
+    ? "A literal computed, or its failure with the state at hand (withState)."
+    match r
+        Result.Ok(x) -> Result.Ok(RO(o = Option.Some(x), st = st))
+        Result.Err(e) -> Result.Err(withState(e, st))
+
+verify litOf
+    resultOpt(litOf(Result.Ok(Core.Exprs.natLit(1)), Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe))) => Option.Some(Core.Exprs.natLit(1))
+    litOf(Result.Err(Fail.Reject("x")), Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)) => Result.Err(Fail.Reject("x"))
+
+fn withState(e: Fail, st: St) -> Fail
+    ? "A failure raised without a state where one is at hand: inside a derivation (its fuel set) it carries the state as a stop of its own (-4), so that what the derivation read goes back to the checker it was derived for, and the derivation ends as before, without a rule (ReadsOnTheChecker in Check.State); outside one it is the failure it was."
+    match st.fuel >= 0
+        true -> Fail.Stopped(-4, st)
+        false -> e
+
+verify withState
+    withState(Fail.Reject("x"), Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)) => Fail.Reject("x")
 
 verify natSecond
     resultOpt(natSecond(RE(e = Core.Exprs.natLit(2), st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)), "mul", 3)) => Option.Some(Core.Exprs.natLit(6))
@@ -6142,8 +6399,8 @@ fn sampleSt() -> St
     e2 = Check.State.envSet(e1, zero, Const.CCtor(Ctor(head = Head(name = zero, params = [], ty = Core.Exprs.cnst(n, [])), induct = n, cidx = 0, numParams = 0, numFields = 0, isUnsafe = false)))
     e3 = Check.State.envSet(e2, succ, Const.CCtor(Ctor(head = Head(name = succ, params = [], ty = Core.Exprs.cnst(n, [])), induct = n, cidx = 1, numParams = 0, numFields = 1, isUnsafe = false)))
     e4 = Check.State.envSet(e3, Check.Lits.name2("N", "rec"), Const.CRec(sampleRec()))
-    e5 = Check.State.envSet(e4, Check.Lits.name1("dbl"), Const.CDefn(Head(name = Check.Lits.name1("dbl"), params = [], ty = Core.Exprs.sort(Level.Zero)), sampleLams(1, sampleNRec(z, sampleLams(2, sampleNumeralOn(2, Core.Exprs.bvar(0))), Core.Exprs.bvar(0))), Hints.Regular(1), Safety.Safe, true))
-    Check.State.fresh(Check.State.envSet(e5, Check.Lits.name1("pred2"), Const.CDefn(Head(name = Check.Lits.name1("pred2"), params = [], ty = Core.Exprs.sort(Level.Zero)), sampleLams(1, sampleNRec(z, sampleLams(2, sampleNRec(z, sampleLams(2, Core.Exprs.bvar(1)), Core.Exprs.bvar(1))), Core.Exprs.bvar(0))), Hints.Regular(1), Safety.Safe, true)), [], Safety.Safe)
+    e5 = Check.State.envSet(e4, Check.Lits.name1("dbl"), Const.CDefn(Head(name = Check.Lits.name1("dbl"), params = [], ty = Core.Exprs.sort(Level.Zero)), Check.State.seal(sampleLams(1, sampleNRec(z, sampleLams(2, sampleNumeralOn(2, Core.Exprs.bvar(0))), Core.Exprs.bvar(0)))), Check.State.sealHints(Hints.Regular(1)), Safety.Safe, true))
+    Check.State.fresh(Check.State.envSet(e5, Check.Lits.name1("pred2"), Const.CDefn(Head(name = Check.Lits.name1("pred2"), params = [], ty = Core.Exprs.sort(Level.Zero)), Check.State.seal(sampleLams(1, sampleNRec(z, sampleLams(2, sampleNRec(z, sampleLams(2, Core.Exprs.bvar(1)), Core.Exprs.bvar(1))), Core.Exprs.bvar(0)))), Check.State.sealHints(Hints.Regular(1)), Safety.Safe, true)), [], Safety.Safe)
 
 verify sampleSt
     Check.State.envSize(sampleSt().env) => 6
@@ -8531,11 +8788,18 @@ fn unfoldStep(st: St, e: Expr) -> Result<RE, Fail>
 fn stepAt(st: St, e: Expr, f: Expr, ls: List<Level>, c: Option<Const>) -> Result<RE, Fail>
     ? "The step for a head at levels with a value."
     match c
-        Option.Some(k) -> match Check.State.valueIn(st, k)
-            Result.Ok(Option.Some(v)) -> stepPeeled(st, e, f, Check.State.headOf(k), v, Core.Apps.argsOf(e), ls)
-            Result.Ok(Option.None) -> unfoldStepWhole(st, e)
-            Result.Err(s) -> Result.Err(Fail.Wants(s, st))
-        Option.None -> unfoldStepWhole(st, e)
+        Option.Some(k) -> stepOpened(Check.State.openValue(st, k), e, f, Check.State.headOf(k), ls)
+        Option.None -> unfoldStepWhole(Check.State.missedAt(st, f), e)
+
+fn stepOpened(o: RVO, e: Expr, f: Expr, h: Head, ls: List<Level>) -> Result<RE, Fail>
+    ? "The value opened (ValuesSealed in Check.State) run by whnfCore's machine; without one the whole step; a block not held wanted."
+    match o.r
+        Result.Ok(Option.Some(v)) -> stepPeeled(o.st, e, f, h, v, Core.Apps.argsOf(e), ls)
+        Result.Ok(Option.None) -> unfoldStepWhole(o.st, e)
+        Result.Err(s) -> Result.Err(Fail.Wants(s, o.st))
+
+verify stepOpened
+    Result.withDefault(stepOpened(RVO(r = Result.Ok(Option.None), st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)), Core.Exprs.natLit(1), Core.Exprs.natLit(1), Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), []), RE(e = Core.Exprs.natLit(2), st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe))).e => Core.Exprs.natLit(1)
 
 verify stepAt
     resultExpr(stepAt(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.fvar(1), Core.Exprs.fvar(1), [], Option.None)) => Core.Exprs.fvar(1)
@@ -8620,9 +8884,12 @@ fn isRegular(h: Hints) -> Bool
 verify isRegular
     isRegular(Hints.Opaque) => false
 
-fn unfoldBoth(st: St, t: Expr, s: Expr, ct: Const, cs: Const) -> Result<LD, Fail>
-    ? "Both unfold: by hints; the same regular definition first tries equal arguments."
-    c = hintOrder(Check.State.hintsOf(ct), Check.State.hintsOf(cs))
+fn unfoldBoth(st0: St, t: Expr, s: Expr, ct: Const, cs: Const) -> Result<LD, Fail>
+    ? "Both unfold: by hints, opened on the checker (ValuesSealed in Check.State); the same regular definition first tries equal arguments."
+    ht = Check.State.openHints(st0, ct)
+    hs = Check.State.openHints(ht.st, cs)
+    st = hs.st
+    c = hintOrder(ht.h, hs.h)
     match c < 0
         true -> unfoldedLeft(unfoldWhnf(st, t)?, s)
         false -> match c > 0
@@ -8630,18 +8897,20 @@ fn unfoldBoth(st: St, t: Expr, s: Expr, ct: Const, cs: Const) -> Result<LD, Fail
             false -> sameHead(st, t, s, ct, cs)
 
 verify unfoldBoth
-    resultStatus(unfoldBoth(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.fvar(1), Core.Exprs.fvar(1), Const.CThm(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), Proof.Built(Core.Exprs.bvar(0))), Const.CThm(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), Proof.Built(Core.Exprs.bvar(0))))) => 1
+    resultStatus(unfoldBoth(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.fvar(1), Core.Exprs.fvar(1), Const.CThm(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), Check.State.sealProof(Proof.Built(Core.Exprs.bvar(0)))), Const.CThm(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), Check.State.sealProof(Proof.Built(Core.Exprs.bvar(0)))))) => 1
 
-fn sameHead(st: St, t: Expr, s: Expr, ct: Const, cs: Const) -> Result<LD, Fail>
+fn sameHead(st0: St, t: Expr, s: Expr, ct: Const, cs: Const) -> Result<LD, Fail>
     ? "f as =?= f bs for a regular f: equal arguments settle it, unless that failed before."
-    match Bool.and(Bool.and(Core.Apps.isApp(t), Core.Apps.isApp(s)), Bool.and(Check.State.headOf(ct).name == Check.State.headOf(cs).name, isRegular(Check.State.hintsOf(ct))))
+    h = Check.State.openHints(st0, ct)
+    st = h.st
+    match Bool.and(Bool.and(Core.Apps.isApp(t), Core.Apps.isApp(s)), Bool.and(Check.State.headOf(ct).name == Check.State.headOf(cs).name, isRegular(h.h)))
         false -> unfoldBothNow(st, t, s)
         true -> match Check.State.pairGet(st.eqFail, t, s)
             true -> unfoldBothNow(st, t, s)
             false -> tryArgs(st, t, s, ct)
 
 verify sameHead
-    resultStatus(sameHead(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.fvar(1), Core.Exprs.fvar(1), Const.CThm(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), Proof.Built(Core.Exprs.bvar(0))), Const.CThm(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), Proof.Built(Core.Exprs.bvar(0))))) => 1
+    resultStatus(sameHead(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.fvar(1), Core.Exprs.fvar(1), Const.CThm(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), Check.State.sealProof(Proof.Built(Core.Exprs.bvar(0)))), Const.CThm(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), Check.State.sealProof(Proof.Built(Core.Exprs.bvar(0)))))) => 1
 
 fn headLevels(e: Expr) -> List<Level>
     ? "Universe levels of the head constant."
@@ -8656,9 +8925,16 @@ fn tryArgs(st: St, t: Expr, s: Expr, c: Const) -> Result<LD, Fail>
     ? "Equal levels and arguments mean equal terms; otherwise remember the failure and unfold both. Arguments that c never uses are not compared."
     match Core.Univ.isEquivList(headLevels(t), headLevels(s))
         false -> unfoldBothNow(St.update(st, eqFail = Check.State.pairPut(st.eqFail, t, s)), t, s)
-        true -> match unusedArgs(st, c, Core.Apps.numArgs(t))
-            Result.Ok(flags) -> argsFirst(st, t, s, flags)
-            Result.Err(w) -> Result.Err(Fail.Wants(w, st))
+        true -> argsUnused(unusedArgs(st, c, Core.Apps.numArgs(t)), t, s)
+
+fn argsUnused(u: RF, t: Expr, s: Expr) -> Result<LD, Fail>
+    ? "The arguments compared, those the value drops left out; a block not held wanted."
+    match u.r
+        Result.Ok(flags) -> argsFirst(u.st, t, s, flags)
+        Result.Err(w) -> Result.Err(Fail.Wants(w, u.st))
+
+verify argsUnused
+    resultStatus(argsUnused(RF(r = Result.Err(Spot(path = "f", at = 0, length = 1, decl = 0)), st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)), Core.Exprs.natLit(1), Core.Exprs.natLit(1))) => -1
 
 verify tryArgs
     resultStatus(tryArgs(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.app(Core.Exprs.fvar(0), Core.Exprs.natLit(1)), Core.Exprs.app(Core.Exprs.fvar(0), Core.Exprs.natLit(1)), dropFirst())) => 1
@@ -8823,10 +9099,10 @@ verify argsRef
 
 fn dropFirst() -> Const
     ? "A sample regular definition that ignores its argument: fun x => 0."
-    Const.CDefn(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), Core.Exprs.lam(Core.Names.anon(), Core.Exprs.sort(Level.Zero), Core.Exprs.natLit(0), Binder.Default), Hints.Regular(1), Safety.Safe, false)
+    Const.CDefn(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), Check.State.seal(Core.Exprs.lam(Core.Names.anon(), Core.Exprs.sort(Level.Zero), Core.Exprs.natLit(0), Binder.Default)), Check.State.sealHints(Hints.Regular(1)), Safety.Safe, false)
 
 verify dropFirst
-    Check.State.hintsOf(dropFirst()) => Hints.Regular(1)
+    Check.State.openHints(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), dropFirst()).h => Hints.Regular(1)
 
 fn isProposition(st: St, h: Head, ls: List<Level>, d: Expr, ctx: List<Expr>) -> Bool
     ? "Whether the type d, under the domains ctx of the constant with head h at levels ls, is surely a proposition: a pi whose codomain is one, or a variable or constant applied to as many arguments as its type has syntactic pis, that type ending in a sort zero at the levels."
@@ -8895,17 +9171,22 @@ verify sortIsZero
     sortIsZero(Option.Some(Core.Exprs.sort(Level.Succ(Level.Zero))), [], []) => false
     sortIsZero(Option.None, [], []) => false
 
-fn unusedArgs(st: St, c: Const, k: Int) -> Result<List<Bool>, Spot>
+record RF
+    r: Result<List<Bool>, Spot>
+    st: St
+
+fn unusedArgs(st: St, c: Const, k: Int) -> RF
     ? "For k arguments of c, last first: whether c's value drops the argument. Only when the arguments cover every leading lambda of the value, so that unfolding both sides leaves the body alone, in which that variable does not occur. No flags means compare everything. A theorem whose block st does not hold gives where it lies (WantedBlocksStopTheCheck in Check.State)."
-    match Check.State.valueIn(st, c)
-        Result.Ok(Option.Some(v)) -> Result.Ok(unusedFrom(lamBody(v), lamCount(v, 0), k))
-        Result.Ok(Option.None) -> Result.Ok([])
-        Result.Err(s) -> Result.Err(s)
+    o = Check.State.openValue(st, c)
+    match o.r
+        Result.Ok(Option.Some(v)) -> RF(r = Result.Ok(unusedFrom(lamBody(v), lamCount(v, 0), k)), st = o.st)
+        Result.Ok(Option.None) -> RF(r = Result.Ok([]), st = o.st)
+        Result.Err(s) -> RF(r = Result.Err(s), st = o.st)
 
 verify unusedArgs
-    unusedArgs(sampleSt(), dropFirst(), 1) => Result.Ok([true])
-    unusedArgs(sampleSt(), dropFirst(), 2) => Result.Ok([false, true])
-    unusedArgs(sampleSt(), dropFirst(), 0) => Result.Ok([])
+    unusedArgs(sampleSt(), dropFirst(), 1).r => Result.Ok([true])
+    unusedArgs(sampleSt(), dropFirst(), 2).r => Result.Ok([false, true])
+    unusedArgs(sampleSt(), dropFirst(), 0).r => Result.Ok([])
 
 fn lamCount(e: Expr, acc: Int) -> Int
     ? "How many lambdas e starts with, plus acc."

@@ -507,8 +507,8 @@ verify constStep
 fn constFound(st: St, m: GM, n: Name, lv: List<Level>, c: Option<Const>) -> MC
     ? "A definition unfolds at its own number of levels, a constructor or a recursor takes its arguments, a quotient stops; a theorem, an axiom, an opaque constant or an inductive type is neutral, never unfolded (GroundByNeed)."
     match c
-        Option.Some(Const.CDefn(h, v, _, _, _)) -> match List.len(h.params) == List.len(lv)
-            true -> MC(m = m, c = Ctl.Eval(v, -1, LSub(ps = h.params, us = lv)))
+        Option.Some(Const.CDefn(h, _, _, _, _)) -> match List.len(h.params) == List.len(lv)
+            true -> MC(m = m, c = Ctl.Eval(Option.withDefault(Check.State.unrecordedValue(Option.withDefault(c, Const.CAxiom(h, false))), Core.Exprs.natLit(0)), -1, LSub(ps = h.params, us = lv)))
             false -> stop(m, "levels")
         Option.Some(Const.CCtor(k)) -> ctorStep(m, n, lv, k)
         Option.Some(Const.CRec(rv)) -> recStep(m, n, lv, rv)

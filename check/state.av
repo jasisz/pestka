@@ -6,7 +6,8 @@ module State
         "scope, and the caches. Aver has"
         "no mutable state, so every checking function takes a St and returns"
         "the St it leaves behind inside its result."
-    exposes [Fail, Job, Const, Env, Placed, Local, Locals, St, RE, RB, RO, Memory, Limits, limitsOf, unbounded, envEmpty, envGet, envGetBefore, envHas, envSet, envSize, fresh, headOf, isUnsafe, isPartial, valueIn, valued, envHeld, envHolding, envWithHeld, hintsOf, lookup, declared, localType, localValue, mkBinding, cacheGet, cachePut, pairGet, pairIn, pairPut, closedPairGet, closedPairPut, closedFailGet, closedFailPut, names, namesAt, closeVars, paramsTagOf, paramLevels, cacheGetAt, cachePutAt, quotSeen, quotMark]
+    exposes [Fail, Job, Const, Env, Placed, Local, Locals, St, RE, RB, RO, RVO, RH, Kompot, Reads, Memory, Limits, limitsOf, unbounded, envEmpty, envGet, envGetBefore, envHas, envSet, envSize, fresh, headOf, isUnsafe, isPartial, seal, sealProof, sealHints, openValue, openHints, unrecordedValue, admitValue, valued, envHeld, envHolding, envWithHeld, lookup, missed, missedAt, kompotOn, readsOf, readsWith, recheck, recheckMarked, KTrace, envKompot, envKompotSet, kompotPacked, kompotTrace, trapOf, kompotFlags, kompotParts, kompotChecker, kompotReads, kompotWith, reachKnown, reachNoted, reachMismatch, violated, partValue, partHints, declared, localType, localValue, mkBinding, cacheGet, cachePut, pairGet, pairIn, pairPut, closedPairGet, closedPairPut, closedFailGet, closedFailPut, names, namesAt, closeVars, paramsTagOf, paramLevels, cacheGetAt, cachePutAt, quotSeen, quotMark]
+    exposes opaque [Sealed, SealedProof, SealedHints]
     depends [Bytes, Core.Hash, Core.Names, Core.Levels, Core.Exprs, Core.Decls, Core.Lazy, Core.Subst, Core.Cache, Check.Shapes]
     effects []
 
@@ -24,13 +25,83 @@ type Fail
 
 type Const
     CAxiom(Head, Bool)
-    CDefn(Head, Expr, Hints, Safety, Bool)
-    CThm(Head, Proof)
-    COpaque(Head, Expr, Bool)
+    CDefn(Head, Sealed, SealedHints, Safety, Bool)
+    CThm(Head, SealedProof)
+    COpaque(Head, Sealed, Bool)
     CQuot(Head, QuotKind)
     CInduct(IndType)
     CCtor(Ctor)
     CRec(Rec)
+
+record Sealed
+    e: Expr
+
+record SealedProof
+    p: Proof
+
+record SealedHints
+    h: Hints
+
+decision ValuesSealed
+    date = "2026-12-05"
+    reason =
+        "Kompot (susz docs/kompot.md) carries a declaration's verdict to a"
+        "new export when every part of another constant its check read is"
+        "unchanged, so every read of a value or of hints must be recorded."
+        "The value of a definition, theorem or opaque constant and the hints"
+        "of a definition are sealed: records no module but this one can open"
+        "(exposes opaque), so a value reaches the checker only through"
+        "openValue and hints only through openHints, which record the read"
+        "on the checker's own state when it records (Kompot); a new read"
+        "anywhere else does not compile. Building the environment reads the"
+        "value it is adding (admitValue) and is never recorded: it is no"
+        "declaration's check. --ground evaluates closed terms with values"
+        "taken unrecorded (unrecordedValue) and is refused with --brew and"
+        "--drink. The type of a constant, its block, its kind and safety"
+        "are its signature, which Kompot's carry derives from the names in"
+        "the terms read, so the checker records nothing for them. A record"
+        "of one field costs nothing: it is laid out as the field itself."
+    chosen = "ValuesSealed"
+    rejected = ["ValueReadsByAudit", "RecorderAsCapability"]
+    impacts = [Const, seal, openValue, openHints, unrecordedValue, admitValue]
+
+type Kompot
+    Off
+    On(Reads)
+
+record Reads
+    parts: Map<Name, Int>
+    flags: Int
+    trap: Bool
+    allowed: Map<Name, Int>
+    cut: Int
+
+decision ReadsOnTheChecker
+    date = "2026-12-05"
+    reason =
+        "With --brew or --drink the checker records, by constant name, the"
+        "parts it opened: 1 the value, 2 the hints (Kompot's parts 1 and 2),"
+        "and two bits of its own, 4 and 8, for whether a definition's value"
+        "reaches a recursor as it found it through recorded opens"
+        "(ReachedThroughOpens in Check.Tc). Aver has no state outside the"
+        "checker's own St, and the owner rejected a recorder kept by a"
+        "capability, so the reads live in St and are only ever added to: a"
+        "failure that ends an attempt carries the state it got to (Fail.Wants,"
+        "Deep, Stopped) and the reads go on from it; a derivation hands its"
+        "reads back to the checker it was derived for whether it gave a rule"
+        "or not; and where a failure without a state was swallowed the"
+        "declaration is marked to be checked again (flag 2, Kompot's bit 1"
+        "recheck), never carried. In a trap (Kompot 8.2) only the parts K'"
+        "lists may be opened: any other open gives no value and is marked"
+        "(flag 256). So is a constant looked up and not found under the trap"
+        "that a plain check would have found (placed before cut, the"
+        "environment's cut the trap replaced by 0): where the checker goes on"
+        "with st after such a lookup (missed), a trapped check that went on"
+        "without a constant a plain one sees fails the run, as an open does."
+        "A plain run has Off and pays one match per open."
+    chosen = "ReadsOnTheChecker"
+    rejected = ["RecorderAsCapability", "ReadsRolledBack"]
+    impacts = [Kompot, Reads, openValue, openHints, recheck]
 
 type Memory
     Fast
@@ -183,6 +254,9 @@ record Env
     size: Int
     qstated: List<Name>
     held: Map<Int, Bytes>
+    kompot: Int
+    traps: Map<Int, List<Tuple<Name, Int>>>
+    ids: Map<Name, Int>
 
 decision MapEnvironment
     date = "2026-10-22"
@@ -212,7 +286,7 @@ decision PlacedConstants
 
 fn envEmpty() -> Env
     ? "The empty environment."
-    Env(byHash = {}, size = 0, qstated = [], held = {})
+    Env(byHash = {}, size = 0, qstated = [], held = {}, kompot = 0, traps = {}, ids = {})
 
 verify envEmpty
     envHas(envEmpty(), Core.Names.anon()) => false
@@ -311,7 +385,7 @@ fn envSet(env: Env, n: Name, c: Const) -> Env
     key = Core.Names.hashOf(n)
     at = env.size
     b = envBucket(env, key)
-    Env(byHash = Map.set(env.byHash, key, List.prepend(Placed(name = n, c = c, at = at), b)), size = at + 1, qstated = env.qstated, held = env.held)
+    Env(byHash = Map.set(env.byHash, key, List.prepend(Placed(name = n, c = c, at = at), b)), size = at + 1, qstated = env.qstated, held = env.held, kompot = env.kompot, traps = env.traps, ids = env.ids)
 
 verify envSet
     envHas(envSet(envSet(envEmpty(), Core.Names.str(Core.Names.anon(), "a"), Const.CAxiom(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), false)), Core.Names.str(Core.Names.anon(), "b"), Const.CAxiom(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), false)), Core.Names.str(Core.Names.anon(), "a")) => true
@@ -325,7 +399,7 @@ verify quotSeen
 
 fn quotMark(env: Env, n: Name) -> Env
     ? "Marks the name as stated by a quotient record."
-    Env(byHash = env.byHash, size = env.size, qstated = List.prepend(n, env.qstated), held = env.held)
+    Env(byHash = env.byHash, size = env.size, qstated = List.prepend(n, env.qstated), held = env.held, kompot = env.kompot, traps = env.traps, ids = env.ids)
 
 verify quotMark
     quotSeen(quotMark(envEmpty(), Core.Names.anon()), Core.Names.anon()) => true
@@ -395,6 +469,7 @@ record St
     ticks: Int
     probeDebts: Map<Int, Int>
     probeMarks: Map<Int, Int>
+    kompot: Kompot
 
 record RE
     e: Expr
@@ -410,7 +485,7 @@ record RO
 
 fn fresh(env: Env, params: List<Name>, safety: Safety) -> St
     ? "A checker for one declaration: empty context and caches."
-    St(env = env, upTo = envSize(env), block = {}, lctx = Locals.NoLocals, next = 0, topLevel = 0, vars = Core.Cache.empty(), params = params, checkParams = true, safety = safety, eager = false, inferCache = Core.Cache.empty(), checkCache = Core.Cache.empty(), whnfCache = Core.Cache.empty(), whnfOld = Core.Cache.empty(), whnfWeight = 0, whnfStores = 0, whnfDear = Core.Cache.empty(), whnfDearOld = Core.Cache.empty(), dearWeight = 0, genSize = 0, genHits = 0, genStart = 0, lostNew = {}, lostOld = {}, lostHits = 0, depth = 0, evaluating = false, held = Core.Cache.empty(), coreCache = Core.Cache.empty(), stepCache = Core.Cache.empty(), eqOk = Core.Cache.empty(), eqFail = Core.Cache.empty(), eqNo = Core.Cache.empty(), unfoldCache = Core.Cache.empty(), levelTypes = Core.Cache.empty(), closed = Core.Cache.empty(), open = 0, opened = Option.None, limits = limitsOf(65536, Memory.Fast), kinds = [], kindCounts = {}, kindsOpen = 0, paramsTag = paramsTagOf(params), shapes = {}, hot = {}, rules = {}, fuel = -1, stop = -1, ticks = 0, probeDebts = {}, probeMarks = {})
+    St(env = env, upTo = envSize(env), block = {}, lctx = Locals.NoLocals, next = 0, topLevel = 0, vars = Core.Cache.empty(), params = params, checkParams = true, safety = safety, eager = false, inferCache = Core.Cache.empty(), checkCache = Core.Cache.empty(), whnfCache = Core.Cache.empty(), whnfOld = Core.Cache.empty(), whnfWeight = 0, whnfStores = 0, whnfDear = Core.Cache.empty(), whnfDearOld = Core.Cache.empty(), dearWeight = 0, genSize = 0, genHits = 0, genStart = 0, lostNew = {}, lostOld = {}, lostHits = 0, depth = 0, evaluating = false, held = Core.Cache.empty(), coreCache = Core.Cache.empty(), stepCache = Core.Cache.empty(), eqOk = Core.Cache.empty(), eqFail = Core.Cache.empty(), eqNo = Core.Cache.empty(), unfoldCache = Core.Cache.empty(), levelTypes = Core.Cache.empty(), closed = Core.Cache.empty(), open = 0, opened = Option.None, limits = limitsOf(65536, Memory.Fast), kinds = [], kindCounts = {}, kindsOpen = 0, paramsTag = paramsTagOf(params), shapes = {}, hot = {}, rules = {}, fuel = -1, stop = -1, ticks = 0, probeDebts = {}, probeMarks = {}, kompot = Kompot.Off)
 
 verify fresh
     fresh(envEmpty(), [], Safety.Safe).next => 0
@@ -444,7 +519,7 @@ fn headOf(c: Const) -> Head
         Const.CRec(r) -> r.head
 
 verify headOf
-    headOf(Const.CThm(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), Proof.Built(Core.Exprs.bvar(0)))).name => Core.Names.anon()
+    headOf(Const.CThm(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), sealProof(Proof.Built(Core.Exprs.bvar(0))))).name => Core.Names.anon()
 
 fn isUnsafe(c: Const) -> Bool
     ? "Whether the constant is unsafe."
@@ -467,7 +542,7 @@ fn isPartial(c: Const) -> Bool
         _ -> false
 
 verify isPartial
-    isPartial(Const.CThm(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), Proof.Built(Core.Exprs.bvar(0)))) => false
+    isPartial(Const.CThm(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), sealProof(Proof.Built(Core.Exprs.bvar(0))))) => false
 
 decision WantedBlocksStopTheCheck
     date = "2026-11-13"
@@ -492,19 +567,532 @@ decision WantedBlocksStopTheCheck
     impacts = [Fail, Env, valueIn, envHeld, envHolding, envWithHeld]
 
 fn valueIn(st: St, c: Const) -> Result<Option<Expr>, Spot>
-    ? "The value delta reduction may unfold: definitions and theorems, never opaque constants; for a theorem whose block the checker does not hold, where the block lies, which the caller turns into Wants with the checker it holds (WantedBlocksStopTheCheck)."
+    ? "The value delta reduction may unfold: definitions and theorems, never opaque constants; for a theorem whose block the checker does not hold, where the block lies, which the caller turns into Wants with the checker it holds (WantedBlocksStopTheCheck). Only openValue calls it, which records the read (ValuesSealed)."
     match c
-        Const.CDefn(_, v, _, _, _) -> Result.Ok(Option.Some(v))
-        Const.CThm(_, p) -> match Core.Lazy.heldValue(p, st.env.held)
+        Const.CDefn(_, v, _, _, _) -> Result.Ok(Option.Some(v.e))
+        Const.CThm(_, p) -> match Core.Lazy.heldValue(p.p, st.env.held)
             Result.Ok(v) -> Result.Ok(Option.Some(v))
             Result.Err(s) -> Result.Err(s)
         _ -> Result.Ok(Option.None)
 
 verify valueIn
-    valueIn(fresh(envEmpty(), [], Safety.Safe), Const.CThm(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), Proof.Built(Core.Exprs.bvar(1)))) => Result.Ok(Option.Some(Core.Exprs.bvar(1)))
-    valueIn(fresh(envEmpty(), [], Safety.Safe), Const.CThm(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), Proof.Deferred(Source.SuszFile("f", Core.Lazy.emptyStore(), 2, Bounds(decl = 5, names = 0, levels = 0, exprs = 0, count = 1, at = 40))))) => Result.Err(Spot(path = "f", at = 40, length = 2, decl = 5))
-    valueIn(fresh(envHolding(envEmpty(), 5, Bytes.fromList([7, 3])), [], Safety.Safe), Const.CThm(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), Proof.Deferred(Source.SuszFile("f", Core.Lazy.emptyStore(), 2, Bounds(decl = 5, names = 0, levels = 0, exprs = 0, count = 1, at = 40))))) => Result.Ok(Option.Some(Core.Exprs.bvar(3)))
-    valueIn(fresh(envEmpty(), [], Safety.Safe), Const.COpaque(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), Core.Exprs.bvar(0), false)) => Result.Ok(Option.None)
+    valueIn(fresh(envEmpty(), [], Safety.Safe), Const.CThm(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), sealProof(Proof.Built(Core.Exprs.bvar(1))))) => Result.Ok(Option.Some(Core.Exprs.bvar(1)))
+    valueIn(fresh(envEmpty(), [], Safety.Safe), Const.CThm(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), sealProof(Proof.Deferred(Source.SuszFile("f", Core.Lazy.emptyStore(), 2, Bounds(decl = 5, names = 0, levels = 0, exprs = 0, count = 1, at = 40)))))) => Result.Err(Spot(path = "f", at = 40, length = 2, decl = 5))
+    valueIn(fresh(envHolding(envEmpty(), 5, Bytes.fromList([7, 3])), [], Safety.Safe), Const.CThm(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), sealProof(Proof.Deferred(Source.SuszFile("f", Core.Lazy.emptyStore(), 2, Bounds(decl = 5, names = 0, levels = 0, exprs = 0, count = 1, at = 40)))))) => Result.Ok(Option.Some(Core.Exprs.bvar(3)))
+    valueIn(fresh(envEmpty(), [], Safety.Safe), Const.COpaque(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), seal(Core.Exprs.bvar(0)), false)) => Result.Ok(Option.None)
+
+fn seal(e: Expr) -> Sealed
+    ? "A value sealed as it enters a constant (ValuesSealed)."
+    Sealed(e = e)
+
+verify seal
+    seal(Core.Exprs.bvar(0)) == seal(Core.Exprs.bvar(0)) => true
+
+fn sealProof(p: Proof) -> SealedProof
+    ? "A theorem's proof sealed as it enters a constant (ValuesSealed)."
+    SealedProof(p = p)
+
+verify sealProof
+    sealProof(Proof.Built(Core.Exprs.bvar(0))) == sealProof(Proof.Built(Core.Exprs.bvar(0))) => true
+
+fn sealHints(h: Hints) -> SealedHints
+    ? "A definition's hints sealed as they enter a constant (ValuesSealed)."
+    SealedHints(h = h)
+
+verify sealHints
+    sealHints(Hints.Opaque) == sealHints(Hints.Opaque) => true
+
+record RVO
+    r: Result<Option<Expr>, Spot>
+    st: St
+
+record RH
+    h: Hints
+    st: St
+
+fn partValue() -> Int
+    ? "The bit of a value read, Kompot's part 1."
+    1
+
+verify partValue
+    partValue() => 1
+
+fn partHints() -> Int
+    ? "The bit of a hints read, Kompot's part 2."
+    2
+
+verify partHints
+    partHints() => 2
+
+fn openValue(st: St, c: Const) -> RVO
+    ? "The value of c as valueIn gives it, the read recorded on st first when it records (ReadsOnTheChecker), so the state handed back carries it even when the value is a block not held. In a trap a value K' does not list is not given, and the open is marked (ReadsOnTheChecker)."
+    match st.kompot
+        Kompot.Off -> RVO(r = valueIn(st, c), st = st)
+        Kompot.On(_) -> valueRead(st, trapView(st), c, recordable(c, partValue()))
+
+verify openValue
+    openValue(fresh(envEmpty(), [], Safety.Safe), Const.CDefn(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), seal(Core.Exprs.bvar(1)), sealHints(Hints.Opaque), Safety.Safe, false)).r => Result.Ok(Option.Some(Core.Exprs.bvar(1)))
+    readsOf(openValue(St.update(fresh(envEmpty(), [], Safety.Safe), kompot = kompotOn(false, {})), Const.CDefn(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), seal(Core.Exprs.bvar(1)), sealHints(Hints.Opaque), Safety.Safe, false)).st) => {Core.Names.anon() => 1}
+    openValue(St.update(fresh(envEmpty(), [], Safety.Safe), kompot = kompotOn(true, {})), Const.CDefn(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), seal(Core.Exprs.bvar(1)), sealHints(Hints.Opaque), Safety.Safe, false)).r => Result.Ok(Option.None)
+    violated(openValue(St.update(fresh(envEmpty(), [], Safety.Safe), kompot = kompotOn(true, {})), Const.CDefn(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), seal(Core.Exprs.bvar(1)), sealHints(Hints.Opaque), Safety.Safe, false)).st) => true
+    openValue(St.update(fresh(envEmpty(), [], Safety.Safe), kompot = kompotOn(true, {Core.Names.anon() => 1})), Const.CDefn(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), seal(Core.Exprs.bvar(1)), sealHints(Hints.Opaque), Safety.Safe, false)).r => Result.Ok(Option.Some(Core.Exprs.bvar(1)))
+
+fn recordable(c: Const, part: Int) -> Int
+    ? "The part to record of a read of c: values of definitions, theorems and opaque constants, hints of definitions; 0 for a constant without that part, whose value or hints is empty and so nothing another export can change but its signature, which carry derives."
+    match c
+        Const.CDefn(_, _, _, _, _) -> part
+        Const.CThm(_, _) -> Bits.and(part, partValue())
+        Const.COpaque(_, _, _) -> Bits.and(part, partValue())
+        _ -> 0
+
+verify recordable
+    recordable(Const.CAxiom(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), false), 1) => 0
+    recordable(Const.CThm(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), sealProof(Proof.Built(Core.Exprs.bvar(0)))), 2) => 0
+
+fn valueRead(st: St, k: Reads, c: Const, part: Int) -> RVO
+    ? "A recorded value read; in a trap, a value K' does not list is withheld and the open marked."
+    match part == 0
+        true -> RVO(r = valueIn(st, c), st = st)
+        false -> valueAllowed(noteRead(st, headOf(c).name, part), k, c, part)
+
+verify valueRead
+    valueRead(fresh(envEmpty(), [], Safety.Safe), Reads(parts = {}, flags = 0, trap = false, allowed = {}, cut = 0), Const.CAxiom(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), false), 0).r => Result.Ok(Option.None)
+
+fn valueAllowed(st: St, k: Reads, c: Const, part: Int) -> RVO
+    ? "The value, unless a trap does not allow it."
+    match allows(k, headOf(c).name, part)
+        true -> RVO(r = valueIn(st, c), st = st)
+        false -> RVO(r = Result.Ok(Option.None), st = violation(st))
+
+verify valueAllowed
+    valueAllowed(fresh(envEmpty(), [], Safety.Safe), Reads(parts = {}, flags = 0, trap = false, allowed = {}, cut = 0), Const.CAxiom(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), false), 1).r => Result.Ok(Option.None)
+
+fn allows(k: Reads, n: Name, part: Int) -> Bool
+    ? "Outside a trap everything; in one, the parts K' lists for the declaration."
+    match k.trap
+        false -> true
+        true -> Bits.and(Option.withDefault(Map.get(k.allowed, n), 0), part) == part
+
+verify allows
+    allows(Reads(parts = {}, flags = 0, trap = true, allowed = {Core.Names.anon() => 3}, cut = 0), Core.Names.anon(), 2) => true
+    allows(Reads(parts = {}, flags = 0, trap = true, allowed = {}, cut = 0), Core.Names.anon(), 1) => false
+
+fn noted(k: Reads, n: Name, part: Int) -> Reads
+    ? "The part added to what was read of n."
+    old = Option.withDefault(Map.get(k.parts, n), 0)
+    match Bits.and(old, part) == part
+        true -> k
+        false -> Reads.update(k, parts = Map.set(k.parts, n, Bits.or(old, part)))
+
+verify noted
+    noted(Reads(parts = {}, flags = 0, trap = false, allowed = {}, cut = 0), Core.Names.anon(), 2).parts => {Core.Names.anon() => 2}
+
+fn trapView(st: St) -> Reads
+    ? "The trap of st's reads without the parts read, so that holding it keeps no second owner of the parts while they are written."
+    match st.kompot
+        Kompot.Off -> Reads(parts = {}, flags = 0, trap = false, allowed = {}, cut = 0)
+        Kompot.On(k) -> Reads(parts = {}, flags = 0, trap = k.trap, allowed = k.allowed, cut = k.cut)
+
+verify trapView
+    trapView(fresh(envEmpty(), [], Safety.Safe)).trap => false
+    trapView(St.update(fresh(envEmpty(), [], Safety.Safe), kompot = Kompot.On(Reads(parts = {Core.Names.anon() => 1}, flags = 4, trap = true, allowed = {Core.Names.anon() => 3}, cut = 2)))).parts => {}
+    trapView(St.update(fresh(envEmpty(), [], Safety.Safe), kompot = Kompot.On(Reads(parts = {Core.Names.anon() => 1}, flags = 4, trap = true, allowed = {Core.Names.anon() => 3}, cut = 2)))).allowed => {Core.Names.anon() => 3}
+    trapView(St.update(fresh(envEmpty(), [], Safety.Safe), kompot = Kompot.On(Reads(parts = {Core.Names.anon() => 1}, flags = 4, trap = true, allowed = {Core.Names.anon() => 3}, cut = 2)))).cut => 2
+
+fn hintsRead(st: St, k: Reads, n: Name, h: Hints) -> RH
+    ? "A recorded hints read (openHints)."
+    hintsAllowed(noteRead(st, n, partHints()), k, n, h)
+
+fn noteRead(st: St, n: Name, part: Int) -> St
+    ? "The part noted on the checker's reads, the reads taken out of st first so that the map has one owner while it is written."
+    k = st.kompot
+    s2 = St.update(st, kompot = Kompot.Off)
+    St.update(s2, kompot = notedIn(k, n, part))
+
+verify noteRead
+    kompotParts(noteRead(fresh(envEmpty(), [], Safety.Safe), Core.Names.anon(), 1).kompot) => {}
+    kompotParts(noteRead(St.update(fresh(envEmpty(), [], Safety.Safe), kompot = Kompot.On(Reads(parts = {}, flags = 0, trap = false, allowed = {}, cut = 0))), Core.Names.anon(), 1).kompot) => {Core.Names.anon() => 1}
+
+fn notedIn(k: Kompot, n: Name, part: Int) -> Kompot
+    ? "The part noted, when the checker records."
+    match k
+        Kompot.Off -> Kompot.Off
+        Kompot.On(r) -> Kompot.On(noted(r, n, part))
+
+verify notedIn
+    kompotParts(notedIn(Kompot.Off, Core.Names.anon(), 2)) => {}
+    kompotParts(notedIn(Kompot.On(Reads(parts = {Core.Names.anon() => 1}, flags = 0, trap = false, allowed = {}, cut = 0)), Core.Names.anon(), 2)) => {Core.Names.anon() => 3}
+
+fn violation(st: St) -> St
+    ? "A trap fired: a part outside K' was opened, or a constant outside it looked up (ReadsOnTheChecker)."
+    flagged(st, 256)
+
+fn missed(st: St, n: Name) -> St
+    ? "A lookup of n found nothing (or not what the caller wanted): under a trap, when n is not visible and a plain check would have found it (placed before the cut the trap replaced), the trap fires (ReadsOnTheChecker); otherwise st as it is."
+    match st.kompot
+        Kompot.Off -> st
+        Kompot.On(k) -> match k.trap
+            false -> st
+            true -> match lookup(st, n)
+                Option.Some(_) -> st
+                Option.None -> match envGetBefore(st.env, n, k.cut)
+                    Option.Some(_) -> violation(st)
+                    Option.None -> st
+
+verify missed
+    violated(missed(St.update(fresh(envSet(envEmpty(), Core.Names.anon(), Const.CAxiom(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), false)), [], Safety.Safe), upTo = 0, kompot = Kompot.On(Reads(parts = {}, flags = 0, trap = true, allowed = {}, cut = 1))), Core.Names.anon())) => true
+    violated(missed(St.update(fresh(envSet(envEmpty(), Core.Names.anon(), Const.CAxiom(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), false)), [], Safety.Safe), upTo = 0, kompot = Kompot.On(Reads(parts = {}, flags = 0, trap = true, allowed = {}, cut = 0))), Core.Names.anon())) => false
+    violated(missed(St.update(fresh(envSet(envEmpty(), Core.Names.anon(), Const.CAxiom(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), false)), [], Safety.Safe), upTo = 0, kompot = Kompot.On(Reads(parts = {}, flags = 0, trap = false, allowed = {}, cut = 1))), Core.Names.anon())) => false
+
+fn missedAt(st: St, f: Expr) -> St
+    ? "missed for the constant f names; st as it is for anything else."
+    match f
+        Expr.Const(_, n, _) -> missed(st, n)
+        _ -> st
+
+verify missedAt
+    missedAt(fresh(envEmpty(), [], Safety.Safe), Core.Exprs.bvar(0)).kompot => Kompot.Off
+    missedAt(fresh(envEmpty(), [], Safety.Safe), Core.Exprs.cnst(Core.Names.anon(), [])).kompot => Kompot.Off
+
+verify violation
+    violated(violation(St.update(fresh(envEmpty(), [], Safety.Safe), kompot = kompotOn(true, {})))) => true
+
+fn flagged(st: St, bit: Int) -> St
+    ? "A flag set on the reads, when the checker records."
+    match st.kompot
+        Kompot.Off -> st
+        Kompot.On(k) -> St.update(st, kompot = Kompot.On(Reads.update(k, flags = Bits.or(k.flags, bit))))
+
+verify flagged
+    flagged(fresh(envEmpty(), [], Safety.Safe), 2).kompot => Kompot.Off
+
+fn recheck(st: St) -> St
+    ? "The declaration is to be checked again, never carried: a failure without a state was swallowed, so what it read is not known (Kompot's flag bit 1, ReadsOnTheChecker)."
+    flagged(st, 2)
+
+verify recheck
+    recheckMarked(recheck(St.update(fresh(envEmpty(), [], Safety.Safe), kompot = kompotOn(false, {})))) => true
+
+fn recheckMarked(st: St) -> Bool
+    ? "Whether the declaration is marked to be checked again."
+    match st.kompot
+        Kompot.Off -> false
+        Kompot.On(k) -> Bits.and(k.flags, 2) != 0
+
+verify recheckMarked
+    recheckMarked(fresh(envEmpty(), [], Safety.Safe)) => false
+
+fn violated(st: St) -> Bool
+    ? "Whether a trap fired."
+    match st.kompot
+        Kompot.Off -> false
+        Kompot.On(k) -> Bits.and(k.flags, 256) != 0
+
+verify violated
+    violated(fresh(envEmpty(), [], Safety.Safe)) => false
+
+fn reachMismatch(st: St) -> St
+    ? "A definition's stored bit and the one found through recorded opens disagree: a kernel bug, and no Kompot file may be written (ReachedThroughOpens in Check.Tc)."
+    flagged(st, 512)
+
+verify reachMismatch
+    reachMismatch(fresh(envEmpty(), [], Safety.Safe)).kompot => Kompot.Off
+
+record KTrace
+    pos: Int
+    flags: Int
+    reads: String
+
+decision KompotInTheEnvironment
+    date = "2026-12-05"
+    reason =
+        "Which Kompot mode a check runs in, and the trap of each sampled"
+        "declaration, ride on the environment every worker already holds:"
+        "0 a plain run, 1 --brew, 2 --drink. A plain run reads the mode once"
+        "per declaration and nothing else. In a trap (Kompot 8.2) the"
+        "checker sees only the constants K' makes visible, by the view an"
+        "inductive block's check already uses (lookup): the block holds"
+        "them and the environment is cut at 0, so every other constant is"
+        "unknown."
+    chosen = "KompotInTheEnvironment"
+    rejected = ["KompotInLimits", "TrapByCallback"]
+    impacts = [envKompot, envKompotSet, trapOf, kompotChecker]
+
+fn envKompot(env: Env) -> Int
+    ? "The Kompot mode: 0 plain, 1 --brew, 2 --drink (KompotInTheEnvironment)."
+    env.kompot
+
+verify envKompot
+    envKompot(envEmpty()) => 0
+
+fn envKompotSet(env: Env, mode: Int, traps: Map<Int, List<Tuple<Name, Int>>>, ids: Map<Name, Int>) -> Env
+    ? "The environment with a Kompot mode, the traps of sampled declarations, by position, and with --brew every constant's Kompot number, by name (TracesPackedWhenAccepted)."
+    Env.update(env, kompot = mode, traps = traps, ids = ids)
+
+verify envKompotSet
+    envKompot(envKompotSet(envEmpty(), 1, {}, {})) => 1
+
+decision TracesPackedWhenAccepted
+    date = "2026-12-06"
+    reason =
+        "With --brew a worker turns an accepted declaration's reads into"
+        "Kompot read entries (const << 2 | part) by the constants' numbers"
+        "the environment holds, and keeps only those, five 7-bit digits an"
+        "entry, least significant first, in a string: a map of reads per"
+        "declaration kept to the end, then copied through lists of numbers"
+        "into the host, took about 215 bytes a read entry at the end of a"
+        "Mathlib run (8.0 GB against 3.4 GB without the traces kept). A"
+        "capability takes no Bytes (its boundary types are its own), and"
+        "digits below 128 are a valid UTF-8 string. The host sorts and"
+        "dedups the entries, as before, so the file is the same."
+    chosen = "TracesPackedWhenAccepted"
+    rejected = ["MapsKeptToTheEnd", "TracesNumberedByMain", "BytesThroughTheCapability"]
+    impacts = [envKompotSet, kompotPacked, kompotTrace, KTrace]
+
+fn kompotTrace(env: Env, pos: Int, k: Kompot) -> KTrace
+    ? "The trace --brew keeps of the declaration at pos: its recorder's flags and its reads packed (TracesPackedWhenAccepted); flag 1024 when a constant read has no number, and then no reads."
+    match kompotPacked(k, env.ids)
+        Option.Some(r) -> KTrace(pos = pos, flags = kompotFlags(k), reads = r)
+        Option.None -> KTrace(pos = pos, flags = Bits.or(kompotFlags(k), 1024), reads = "")
+
+verify kompotTrace
+    kompotTrace(envEmpty(), 3, Kompot.Off).flags => 0
+    kompotTrace(envEmpty(), 3, Kompot.On(Reads(parts = {Core.Names.anon() => 1}, flags = 2, trap = false, allowed = {}, cut = 0))).flags => 1026
+
+fn kompotPacked(k: Kompot, ids: Map<Name, Int>) -> Option<String>
+    ? "The parts read, 1 value and 2 hints (the reach bits left out), as Kompot read entries const << 2 | part by the constants' numbers in ids, five 7-bit digits each, least significant first (TracesPackedWhenAccepted); none when a constant read has no number or an entry does not fit in five 7-bit digits (35 bits)."
+    packedOf(Map.entries(kompotParts(k)), ids, [])
+
+verify kompotPacked
+    kompotPacked(Kompot.Off, {}) => Option.Some("")
+    String.len(Option.withDefault(kompotPacked(Kompot.On(Reads(parts = {Core.Names.anon() => 3}, flags = 0, trap = false, allowed = {}, cut = 0)), {Core.Names.anon() => 64}), "")) => 10
+    kompotPacked(Kompot.On(Reads(parts = {Core.Names.anon() => 4}, flags = 0, trap = false, allowed = {}, cut = 0)), {}) => Option.Some("")
+    kompotPacked(Kompot.On(Reads(parts = {Core.Names.anon() => 1}, flags = 0, trap = false, allowed = {}, cut = 0)), {}) => Option.None
+
+fn packedOf(xs: List<Tuple<Name, Int>>, ids: Map<Name, Int>, acc: List<Int>) -> Option<String>
+    ? "The entries of xs before acc's digits (kompotPacked)."
+    match xs
+        [] -> digitsText(acc)
+        [x, ..rest] -> match x
+            (n, bits) -> match Bits.and(bits, 3) == 0
+                true -> packedOf(rest, ids, acc)
+                false -> match Map.get(ids, n)
+                    Option.None -> Option.None
+                    Option.Some(id) -> match 4 * id + 3 < 34359738368
+                        true -> packedOf(rest, ids, entryDigits(4 * id + 2, Bits.and(bits, 2) != 0, entryDigits(4 * id + 1, Bits.and(bits, 1) != 0, acc)))
+                        false -> Option.None
+
+verify packedOf
+    packedOf([], {}, []) => Option.Some("")
+    String.len(Option.withDefault(packedOf([(Core.Names.anon(), 1)], {Core.Names.anon() => 64}, []), "")) => 5
+    packedOf([(Core.Names.anon(), 4)], {}, []) => Option.Some("")
+    packedOf([(Core.Names.anon(), 1)], {}, []) => Option.None
+
+fn digitsText(ds: List<Int>) -> Option<String>
+    ? "Digits below 128 as the string of those characters."
+    match Bytes.fromList(ds)
+        Result.Err(_) -> Option.None
+        Result.Ok(b) -> match String.fromUtf8(b)
+            Result.Ok(t) -> Option.Some(t)
+            Result.Err(_) -> Option.None
+
+verify digitsText
+    String.len(Option.withDefault(digitsText([1, 2, 0, 0, 0]), "")) => 5
+
+fn entryDigits(e: Int, on: Bool, acc: List<Int>) -> List<Int>
+    ? "e's five 7-bit digits, least significant first, before acc when on."
+    match on
+        false -> acc
+        true -> List.prepend(Bits.and(e, 127), List.prepend(Bits.and(Bits.shiftRight(e, 7), 127), List.prepend(Bits.and(Bits.shiftRight(e, 14), 127), List.prepend(Bits.and(Bits.shiftRight(e, 21), 127), List.prepend(Bits.shiftRight(e, 28), acc)))))
+
+verify entryDigits
+    entryDigits(257, true, []) => [1, 2, 0, 0, 0]
+    entryDigits(4294967295, true, []) => [127, 127, 127, 127, 15]
+    entryDigits(34359738367, true, []) => [127, 127, 127, 127, 127]
+    entryDigits(258, false, [9]) => [9]
+
+fn trapOf(env: Env, pos: Int) -> Option<List<Tuple<Name, Int>>>
+    ? "The names a sampled declaration at pos may see, with the parts it may open (1 value, 2 hints), when it is checked with the trap."
+    Map.get(env.traps, pos)
+
+verify trapOf
+    trapOf(envEmpty(), 3) == Option.None => true
+
+fn kompotChecker(st: St, trap: Option<List<Tuple<Name, Int>>>) -> St
+    ? "A fresh checker that records; with a trap, it sees only the constants listed (through the block view, the environment cut at 0, the cut a plain check has kept for missed) and opens only the parts listed (KompotInTheEnvironment, ReadsOnTheChecker)."
+    match trap
+        Option.None -> St.update(st, kompot = kompotOn(false, {}))
+        Option.Some(xs) -> St.update(st, kompot = Kompot.On(Reads(parts = {}, flags = 0, trap = true, allowed = partsOf(xs, {}), cut = st.upTo)), block = visibleOf(st.env, xs, {}), upTo = 0)
+
+verify kompotChecker
+    kompotFlags(kompotChecker(fresh(envEmpty(), [], Safety.Safe), Option.None).kompot) => 0
+    kompotChecker(fresh(envEmpty(), [], Safety.Safe), Option.Some([])).upTo => 0
+
+fn partsOf(xs: List<Tuple<Name, Int>>, acc: Map<Name, Int>) -> Map<Name, Int>
+    ? "The parts each name may have opened."
+    match xs
+        [] -> acc
+        [x, ..rest] -> match x
+            (n, b) -> partsOf(rest, Map.set(acc, n, Bits.or(b, Option.withDefault(Map.get(acc, n), 0))))
+
+verify partsOf
+    partsOf([(Core.Names.anon(), 1), (Core.Names.anon(), 2)], {}) => {Core.Names.anon() => 3}
+
+fn visibleOf(env: Env, xs: List<Tuple<Name, Int>>, acc: Map<Name, Const>) -> Map<Name, Const>
+    ? "The constants of the names listed, as the environment holds them."
+    match xs
+        [] -> acc
+        [x, ..rest] -> match x
+            (n, _) -> match envGet(env, n)
+                Option.Some(c) -> visibleOf(env, rest, Map.set(acc, n, c))
+                Option.None -> visibleOf(env, rest, acc)
+
+verify visibleOf
+    visibleOf(envEmpty(), [(Core.Names.anon(), 1)], {}) => {}
+
+fn kompotFlags(k: Kompot) -> Int
+    ? "The flags of a recorder: 2 recheck, 256 a trap fired, 512 a reach found otherwise than stored; 0 when it does not record."
+    match k
+        Kompot.Off -> 0
+        Kompot.On(r) -> r.flags
+
+verify kompotFlags
+    kompotFlags(Kompot.Off) => 0
+
+fn kompotParts(k: Kompot) -> Map<Name, Int>
+    ? "What a recorder holds, by name: parts and reach bits."
+    match k
+        Kompot.Off -> {}
+        Kompot.On(r) -> r.parts
+
+verify kompotParts
+    kompotParts(Kompot.Off) => {}
+
+fn kompotReads(k: Kompot) -> List<Tuple<Name, Int>>
+    ? "The parts read, by name, without the reach bits: 1 value, 2 hints (Kompot parts 1 and 2)."
+    readParts(Map.entries(kompotParts(k)), [])
+
+verify kompotReads
+    kompotReads(Kompot.Off) => []
+
+fn readParts(xs: List<Tuple<Name, Int>>, acc: List<Tuple<Name, Int>>) -> List<Tuple<Name, Int>>
+    ? "Entries with a value or hints bit, those bits only."
+    match xs
+        [] -> acc
+        [x, ..rest] -> match x
+            (n, b) -> match Bits.and(b, 3) == 0
+                true -> readParts(rest, acc)
+                false -> readParts(rest, List.prepend((n, Bits.and(b, 3)), acc))
+
+verify readParts
+    readParts([(Core.Names.anon(), 4), (Core.Names.anon(), 13)], []) => [(Core.Names.anon(), 1)]
+
+fn kompotWith(st: St, k: Kompot) -> St
+    ? "st recording into k: the recorder a stopped attempt of the same declaration handed back (ReadsOnTheChecker)."
+    St.update(st, kompot = k)
+
+verify kompotWith
+    kompotWith(fresh(envEmpty(), [], Safety.Safe), Kompot.Off).kompot => Kompot.Off
+
+fn kompotOn(trap: Bool, allowed: Map<Name, Int>) -> Kompot
+    ? "A recorder with nothing read; a trap allows only the parts given."
+    Kompot.On(Reads(parts = {}, flags = 0, trap = trap, allowed = allowed, cut = 0))
+
+verify kompotOn
+    kompotOn(false, {}) == Kompot.Off => false
+
+fn readsOf(st: St) -> Map<Name, Int>
+    ? "The parts recorded, by name; none when the checker does not record."
+    match st.kompot
+        Kompot.Off -> {}
+        Kompot.On(k) -> k.parts
+
+verify readsOf
+    readsOf(fresh(envEmpty(), [], Safety.Safe)) => {}
+
+fn readsWith(st: St, k: Kompot) -> St
+    ? "st with the recorder k, which holds every read st's own does (a derivation's or a failed attempt's, started from it): reads handed back, never undone (ReadsOnTheChecker)."
+    match st.kompot
+        Kompot.Off -> st
+        Kompot.On(_) -> St.update(st, kompot = k)
+
+verify readsWith
+    readsWith(fresh(envEmpty(), [], Safety.Safe), kompotOn(false, {})).kompot => Kompot.Off
+
+fn reachKnown(st: St, n: Name) -> Option<Bool>
+    ? "Whether the definition n's value reaches a recursor as found through recorded opens, once found in this declaration (ReachedThroughOpens in Check.Tc)."
+    match st.kompot
+        Kompot.Off -> Option.None
+        Kompot.On(k) -> reachBits(Option.withDefault(Map.get(k.parts, n), 0))
+
+verify reachKnown
+    reachKnown(fresh(envEmpty(), [], Safety.Safe), Core.Names.anon()) => Option.None
+
+fn reachBits(b: Int) -> Option<Bool>
+    ? "Bit 4 known, bit 8 reaches."
+    match Bits.and(b, 4) == 0
+        true -> Option.None
+        false -> Option.Some(Bits.and(b, 8) != 0)
+
+verify reachBits
+    reachBits(12) => Option.Some(true)
+    reachBits(1) => Option.None
+
+fn reachNoted(st: St, n: Name, r: Bool) -> St
+    ? "What was found for n kept for the rest of the declaration."
+    match st.kompot
+        Kompot.Off -> st
+        Kompot.On(_) -> noteRead(st, n, reachPart(r))
+
+fn reachPart(r: Bool) -> Int
+    ? "The bits kept for a reach found: 4 known, 8 reaches."
+    match r
+        true -> 12
+        false -> 4
+
+verify reachPart
+    reachPart(false) => 4
+
+verify reachNoted
+    reachKnown(reachNoted(St.update(fresh(envEmpty(), [], Safety.Safe), kompot = kompotOn(false, {})), Core.Names.anon(), true), Core.Names.anon()) => Option.Some(true)
+
+fn openHints(st: St, c: Const) -> RH
+    ? "The reducibility hints of c, everything but a definition counting as opaque, the read recorded on st when it records (ReadsOnTheChecker). In a trap hints K' does not list count as opaque, and the open is marked."
+    match c
+        Const.CDefn(_, _, h, _, _) -> match st.kompot
+            Kompot.Off -> RH(h = h.h, st = st)
+            Kompot.On(_) -> hintsRead(st, trapView(st), headOf(c).name, h.h)
+        _ -> RH(h = Hints.Opaque, st = st)
+
+verify openHints
+    openHints(fresh(envEmpty(), [], Safety.Safe), Const.CThm(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), sealProof(Proof.Built(Core.Exprs.bvar(0))))).h => Hints.Opaque
+    openHints(fresh(envEmpty(), [], Safety.Safe), Const.CDefn(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), seal(Core.Exprs.bvar(1)), sealHints(Hints.Abbrev), Safety.Safe, false)).h => Hints.Abbrev
+    readsOf(openHints(St.update(fresh(envEmpty(), [], Safety.Safe), kompot = kompotOn(false, {})), Const.CDefn(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), seal(Core.Exprs.bvar(1)), sealHints(Hints.Abbrev), Safety.Safe, false)).st) => {Core.Names.anon() => 2}
+
+fn hintsAllowed(st: St, k: Reads, n: Name, h: Hints) -> RH
+    ? "The hints, unless a trap does not allow them."
+    match allows(k, n, partHints())
+        true -> RH(h = h, st = st)
+        false -> RH(h = Hints.Opaque, st = violation(st))
+
+verify hintsAllowed
+    hintsAllowed(fresh(envEmpty(), [], Safety.Safe), Reads(parts = {}, flags = 0, trap = false, allowed = {}, cut = 0), Core.Names.anon(), Hints.Abbrev).h => Hints.Abbrev
+
+fn unrecordedValue(c: Const) -> Option<Expr>
+    ? "A definition's value without a record: only --ground's evaluator reads it, and --ground is refused with --brew and --drink (ValuesSealed)."
+    match c
+        Const.CDefn(_, v, _, _, _) -> Option.Some(v.e)
+        _ -> Option.None
+
+verify unrecordedValue
+    unrecordedValue(Const.CDefn(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), seal(Core.Exprs.bvar(1)), sealHints(Hints.Opaque), Safety.Safe, false)) => Option.Some(Core.Exprs.bvar(1))
+
+fn admitValue(c: Const) -> Option<Expr>
+    ? "A definition's value read while the environment is built, which is no declaration's check (ValuesSealed): whether it reaches a recursor, found once as a definition enters (Check.Tc.reachesRecursor)."
+    unrecordedValue(c)
+
+verify admitValue
+    admitValue(Const.CAxiom(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), false)) => Option.None
 
 fn envHeld(env: Env) -> Map<Int, Bytes>
     ? "The proof blocks the environment's checkers hold, by declaration index (WantedBlocksStopTheCheck)."
@@ -535,16 +1123,7 @@ fn valued(c: Const) -> Bool
         _ -> false
 
 verify valued
-    valued(Const.CThm(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), Proof.Built(Core.Exprs.bvar(0)))) => true
-
-fn hintsOf(c: Const) -> Hints
-    ? "Reducibility hints; everything but a definition counts as opaque."
-    match c
-        Const.CDefn(_, _, h, _, _) -> h
-        _ -> Hints.Opaque
-
-verify hintsOf
-    hintsOf(Const.CThm(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), Proof.Built(Core.Exprs.bvar(0)))) => Hints.Opaque
+    valued(Const.CThm(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), sealProof(Proof.Built(Core.Exprs.bvar(0))))) => true
 
 fn lookup(st: St, n: Name) -> Option<Const>
     ? "A constant of the inductive block being added, or of the environment placed before upTo. The block's constants are kept apart until the block is accepted, so the environment is only read while a block is checked and is never copied for it."

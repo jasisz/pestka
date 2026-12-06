@@ -8,7 +8,7 @@ module Queue
         "and says what progress there is to say; a worker's run is pure."
         "One worker, or --dealt, checks as Check.Decl does, runs dealt"
         "before checking."
-    exposes [checkHeld, checkPart]
+    exposes [checkHeld, checkPart, checkKompot]
     depends [Bytes, Runs, Work, Wait, Core.Names, Core.Decls, Core.Lazy, Check.State, Check.Decl]
     effects [Console.error, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
 
@@ -43,6 +43,14 @@ fn checkHeld(decls: List<Decl>, workers: Int, memory: Memory, placed: Bool, alwa
     match Bool.or(workers <= 1, dealt)
         true -> Check.Decl.checkHeld(decls, workers, memory, placed, always, say)
         false -> queuedPlan(Check.Decl.planned(decls, workers, memory, placed, always, say), workers, placed)
+
+fn checkKompot(decls: List<Decl>, workers: Int, memory: Memory, placed: Bool, always: Bool, say: Bool, mode: Int, skip: Map<Int, Bool>, traps: Map<Int, List<Tuple<Name, Int>>>, ids: Map<Name, Int>) -> Check.Decl.Checking
+    ? "A check with Kompot on, always from the queue, on one worker too (DeclarationsAlone in Check.Decl): mode 1 --brew, 2 --drink; the declarations at the positions skip holds, carried, are not checked, and those traps holds are checked with their trap (KompotInTheEnvironment in Check.State); with --brew ids numbers the constants for the traces (TracesPackedWhenAccepted). The building's failure, if any, is held first beside the workers' answers, so that main can name the declaration that failed."
+    ! [Console.error, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
+    p = Check.Decl.planned(decls, workers, memory, placed, always, say)
+    env = Check.State.envKompotSet(p.admitted.run.env, mode, traps, ids)
+    c = Check.Decl.checkingOf(p, queued(env, Check.Decl.runsWithout(p.runs, skip, []), Int.max(workers, 1), placed, p.lits))
+    Check.Decl.Checking.update(c, held = List.prepend(Check.Decl.tally(p.admitted.failure, p.admitted.at, 0), c.held))
 
 fn queuedPlan(p: Check.Decl.Plan, w: Int, placed: Bool) -> Check.Decl.Checking
     ? "A planned check on w workers taken from the queue."
@@ -95,6 +103,7 @@ record Queue
     placed: Bool
     lits: Int
     reach: Map<Int, Int>
+    traces: List<KTrace>
 
 record Own
     worker: Int
@@ -178,7 +187,7 @@ fn queued(env: Env, runs: List<Check.Decl.Chunk>, w: Int, placed: Bool, lits: In
 fn emptyQueue() -> Queue
     ? "A queue with nothing to do, for examples."
     none: Map<Int, Wait.Item> = {}
-    Queue(env = Check.State.envEmpty(), ahead = [], left = 0, template = Check.State.limitsOf(1, Memory.Fast), share = 2, made = 0, spills = [], pending = none, busy = {}, began = {}, most = {}, idle = [], start = 0, waits = 0, handled = 0, workMs = 0, wsum = 0, csum = 0, best = Option.None, at = 0, count = 0, lanes = [], say = false, since = 0, owns = [], placed = false, lits = -1, reach = {})
+    Queue(env = Check.State.envEmpty(), ahead = [], left = 0, template = Check.State.limitsOf(1, Memory.Fast), share = 2, made = 0, spills = [], pending = none, busy = {}, began = {}, most = {}, idle = [], start = 0, waits = 0, handled = 0, workMs = 0, wsum = 0, csum = 0, best = Option.None, at = 0, count = 0, lanes = [], say = false, since = 0, owns = [], placed = false, lits = -1, reach = {}, traces = [])
 
 verify emptyQueue
     emptyQueue().count => 0
@@ -496,7 +505,7 @@ fn given(q: Queue, s: Int, n: Next) -> Queue
     ? "Worker s, waiting, begins a job on n with the facts it kept, when they may go to where n begins (FactsOnlyForward): within a quantum of work once the rate is known, else within its next count of declarations and as much work, the blocks read for that much (QuantaOfWork)."
     ! [Console.error, Disk.readBytesAt, Time.unixMs, Runs.begin]
     i = Option.withDefault(idleOf(q.idle, s), Idle(worker = s, kept = Check.Decl.noFacts(), held = {}))
-    keeps = keepsFacts(q.placed, q.lits, Option.withDefault(Map.get(q.reach, s), -1), firstPos(n.jobs))
+    keeps = Bool.or(keepsFacts(q.placed, q.lits, Option.withDefault(Map.get(q.reach, s), -1), firstPos(n.jobs)), Bool.and(i.kept.stamp >= 0, i.kept.stamp == firstPos(n.jobs)))
     kept = match keeps
         true -> i.kept
         false -> Check.Decl.noFacts()
@@ -727,7 +736,7 @@ fn waited(q: Queue) -> List<Check.Decl.Checked>
     ? "Waits for jobs to end and takes them, until none is in flight; then what all of them found, and each worker's facts held (FactsHeldToExit)."
     ! [Console.error, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
     match Map.len(q.pending) == 0
-        true -> List.prepend(Check.Decl.tally(q.best, q.at, q.count), lanesHeld(q.idle, q.lanes))
+        true -> List.prepend(Check.Decl.Checked.update(Check.Decl.tally(q.best, q.at, q.count), traces = q.traces), lanesHeld(q.idle, q.lanes))
         false -> answered(q, Time.unixMs(), Wait.poll(q.pending, timeoutOf(q, Time.unixMs())))
 
 fn timeoutOf(q: Queue, now: Int) -> Int
@@ -815,10 +824,19 @@ fn came(q: Queue, k: Int, d0: Check.Decl.Done) -> Queue
     l = Option.withDefault(Map.get(q.busy, k), Check.State.limitsOf(1, Memory.Fast))
     twice(l, k, d0.count - d.count)
     reach = reachAfter(Option.withDefault(Map.get(q.reach, k), -1), ownJobs(own), firstPos(d0.left))
-    q2 = Queue.update(earliest(q, l, d.fail, d.at), reach = Map.set(q.reach, k, reach), count = q.count + d.count, busy = Map.remove(q.busy, k), owns = ownsWithout(q.owns, k, []), workMs = q.workMs + Int.max(Time.unixMs() - Option.withDefault(Map.get(q.began, k), Time.unixMs()), 0), wsum = q.wsum + d.work, csum = q.csum + d.cost)
+    q2 = Queue.update(earliest(q, l, d.fail, d.at), traces = onTraces(d0.traces, q.traces), reach = Map.set(q.reach, k, reach), count = q.count + d.count, busy = Map.remove(q.busy, k), owns = ownsWithout(q.owns, k, []), workMs = q.workMs + Int.max(Time.unixMs() - Option.withDefault(Map.get(q.began, k), Time.unixMs()), 0), wsum = q.wsum + d.work, csum = q.csum + d.cost)
     match d.wants
         Option.Some(w) -> wanted(q2, k, l, w, Check.Decl.readSpot(w), d)
         Option.None -> ranOut(q2, k, l, d)
+
+fn onTraces(xs: List<KTrace>, acc: List<KTrace>) -> List<KTrace>
+    ? "A job's Kompot traces added to those gathered (DeclarationsAlone in Check.Decl): every one, a declaration checked twice after main took it back with both."
+    match xs
+        [] -> acc
+        [x, ..rest] -> onTraces(rest, List.prepend(x, acc))
+
+verify onTraces
+    onTraces([], []) => []
 
 fn ownJobs(o: Option<Own>) -> List<Check.Decl.Pre>
     ? "The jobs main handed out with a job in flight, none without one."
@@ -836,7 +854,7 @@ fn trimmed(d: Check.Decl.Done, o: Option<Own>) -> Check.Decl.Done
         Option.Some(own) -> cutAt(d, List.len(own.jobs) - List.len(d.left), own.keep)
 
 verify trimmed
-    trimmed(Check.Decl.Done(kept = Check.Decl.noFacts(), held = {}, count = 4, fail = Option.None, at = 0, wants = Option.None, left = [], work = 0, cost = 0), Option.None).count => 4
+    trimmed(Check.Decl.Done(kept = Check.Decl.noFacts(), held = {}, count = 4, fail = Option.None, at = 0, wants = Option.None, left = [], work = 0, cost = 0, traces = []), Option.None).count => 4
 
 fn cutAt(d: Check.Decl.Done, passed: Int, keep: Int) -> Check.Decl.Done
     ? "d of a job that passed passed declarations and still held its first keep."
@@ -845,8 +863,8 @@ fn cutAt(d: Check.Decl.Done, passed: Int, keep: Int) -> Check.Decl.Done
         false -> Check.Decl.Done.update(d, left = List.take(d.left, keep - passed))
 
 verify cutAt
-    cutAt(Check.Decl.Done(kept = Check.Decl.noFacts(), held = {}, count = 5, fail = Option.None, at = 0, wants = Option.None, left = [], work = 0, cost = 0), 5, 2).count => 2
-    cutAt(Check.Decl.Done(kept = Check.Decl.noFacts(), held = {}, count = 5, fail = Option.None, at = 0, wants = Option.None, left = [], work = 0, cost = 0), 5, 5).count => 5
+    cutAt(Check.Decl.Done(kept = Check.Decl.noFacts(), held = {}, count = 5, fail = Option.None, at = 0, wants = Option.None, left = [], work = 0, cost = 0, traces = []), 5, 2).count => 2
+    cutAt(Check.Decl.Done(kept = Check.Decl.noFacts(), held = {}, count = 5, fail = Option.None, at = 0, wants = Option.None, left = [], work = 0, cost = 0, traces = []), 5, 5).count => 5
 
 fn twice(l: Limits, k: Int, n: Int) -> Unit
     ? "How many declarations a job checked after main took them back, said when asked and there are any (RestTakenFromLongJobs)."

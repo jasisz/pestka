@@ -11,7 +11,7 @@ module Decl
         "environment at its own place in the file, so that they can be"
         "checked apart; the verdict names the first failure in file order,"
         "as checking strictly in order would."
-    exposes [job2, jobCost, perDecl, costOf, preCost, readPrefix, posOf, Run, Job, Admitted, Chunk, Checked, Checking, Part, Facts, Plan, Pre, Task, Done, planned, planPart, checkingOf, partOf, runTask, preRead, taskOf, blockMissing, tally, laneEnded, noFacts, readSpot, said, failText, checkAll, checkPart, skippedAmong, checkParallel, checkHeld, admit, due, chunks, checkChunk, combine, jobChecks]
+    exposes [runsWithout, constNames, axiomNamed, placesOf, job2, jobCost, perDecl, costOf, preCost, readPrefix, posOf, Run, Job, Admitted, Chunk, Checked, Checking, Part, Facts, Plan, Pre, Task, Done, planned, planPart, checkingOf, partOf, runTask, preRead, taskOf, blockMissing, tally, laneEnded, noFacts, readSpot, said, failText, checkAll, checkPart, skippedAmong, checkParallel, checkHeld, admit, due, chunks, checkChunk, combine, jobChecks]
     depends [Bytes, Core.Names, Core.Levels, Core.Exprs, Core.Decls, Core.Lazy, Core.Cache, Check.Shapes, Check.State, Check.Tc, Check.IndAdd]
     effects [Console.error, Disk.readBytesAt, Time.unixMs]
 
@@ -58,12 +58,15 @@ record Facts
     eqNo: Map<Core.Exprs.Key, Bucket>
     rules: Map<Core.Exprs.Key, Tuple<Expr, Check.Shapes.Hot>>
     work: Int
+    kompot: Kompot
+    stamp: Int
 
 record Checked
     failure: Option<Fail>
     at: Int
     count: Int
     kept: Facts
+    traces: List<KTrace>
 
 record Checking
     run: Result<Run, Fail>
@@ -574,6 +577,20 @@ verify placesOf
     placesOf(axiomNamed("a", true)) => []
     placesOf(Decl.Induct([], [], [])) => []
 
+fn constNames(d: Decl) -> List<Name>
+    ? "Every constant a declaration declares, skipped or not, in the order of its records: Susz numbers constants so (an inductive block's types, constructors, then recursors), and so does Kompot."
+    match d
+        Decl.Axiom(h, _) -> [h.name]
+        Decl.Defn(h, _, _, _, _) -> [h.name]
+        Decl.Thm(h, _, _) -> [h.name]
+        Decl.Opaq(h, _, _, _) -> [h.name]
+        Decl.Quot(h, _) -> [h.name]
+        Decl.Induct(types, ctors, recs) -> blockNames(types, ctors, recs)
+
+verify constNames
+    constNames(axiomNamed("a", true)) => [Core.Names.str(Core.Names.anon(), "a")]
+    constNames(Decl.Induct([], [], [])) => []
+
 fn blockNames(types: List<IndType>, ctors: List<Ctor>, recs: List<Rec>) -> List<Name>
     ? "The names of a block's types, constructors and recursors."
     typeNames(types, ctorNames(ctors, recNames(recs, [])))
@@ -831,6 +848,26 @@ fn planPart(decls: List<Decl>, targets: List<Int>, workers: Int, memory: Memory,
 verify planPart
     planPart([axiomNamed("a", false), axiomNamed("b", false)], [1], 1, Memory.Fast, false).unchecked => 1
 
+fn runsWithout(cs: List<Chunk>, skip: Map<Int, Bool>, acc: List<Chunk>) -> List<Chunk>
+    ? "The runs without the jobs at the positions skip holds: declarations --drink carries."
+    match cs
+        [] -> List.reverse(acc)
+        [c, ..rest] -> runsWithout(rest, skip, List.prepend(Chunk.update(c, jobs = jobsWithout(c.jobs, skip, [])), acc))
+
+verify runsWithout
+    runsWithout([], {}, []) => []
+
+fn jobsWithout(js: List<Job>, skip: Map<Int, Bool>, acc: List<Job>) -> List<Job>
+    ? "The jobs whose positions skip does not hold."
+    match js
+        [] -> List.reverse(acc)
+        [j, ..rest] -> match Map.has(skip, j.pos)
+            true -> jobsWithout(rest, skip, acc)
+            false -> jobsWithout(rest, skip, List.prepend(j, acc))
+
+verify jobsWithout
+    List.len(jobsWithout([job2("a", 0), job2("a", 1)], {1 => true}, [])) => 1
+
 fn checkingOf(p: Plan, cs: List<Checked>) -> Checking
     ? "The verdict of a planned check from what its runs found, with that held (FactsHeldToExit)."
     Checking(run = combine(p.admitted, cs), held = cs)
@@ -871,6 +908,7 @@ record Done
     left: List<Pre>
     work: Int
     cost: Int
+    traces: List<KTrace>
 
 record Pace
     count: Int
@@ -878,6 +916,7 @@ record Pace
     cost: Int
     budget: Int
     most: Int
+    traces: List<KTrace>
 
 fn taskOf(env: Env, held: Map<Int, Bytes>, jobs: List<Pre>, limits: Limits, kept: Facts, fail: Option<Fail>, at: Int, budget: Int, most: Int) -> Task
     ? "A run handed to a worker: its jobs with their blocks read, the blocks the worker holds, the facts it carries on and the earliest failure known, past which nothing is checked (RunsQueued in Check.Queue)."
@@ -947,7 +986,7 @@ verify posOf
 
 fn runTask(t: Task) -> Done
     ? "One run on a worker, nothing read or written: the jobs in order from the facts handed in, until the run ends or a job wants a proof block the worker does not hold, which the one who handed the run out reads (RunsQueued in Check.Queue). What the worker found comes back to be handed to its next run."
-    taskLoop(t.jobs, Check.State.envWithHeld(t.env, t.held), t.limits, t.kept, Pace(count = 0, work = 0, cost = 0, budget = t.budget, most = t.most), t.fail, t.at)
+    taskLoop(t.jobs, Check.State.envWithHeld(t.env, t.held), t.limits, t.kept, Pace(count = 0, work = 0, cost = 0, budget = t.budget, most = t.most, traces = []), t.fail, t.at)
 
 verify runTask
     runTask(taskOf(Check.State.envEmpty(), {}, [], Check.State.limitsOf(65536, Memory.Fast), noFacts(), Option.None, 0, -1, -1)).count => 0
@@ -977,26 +1016,26 @@ verify unread
 
 fn ranTask(kept: Facts, env: Env, pace: Pace, fail: Option<Fail>, at: Int, wants: Option<Spot>, left: List<Pre>) -> Done
     ? "What a run found, and what it leaves."
-    Done(kept = kept, held = Check.State.envHeld(env), count = pace.count, fail = fail, at = at, wants = wants, left = left, work = pace.work, cost = pace.cost)
+    Done(kept = kept, held = Check.State.envHeld(env), count = pace.count, fail = fail, at = at, wants = wants, left = left, work = pace.work, cost = pace.cost, traces = pace.traces)
 
 verify ranTask
-    ranTask(noFacts(), Check.State.envEmpty(), Pace(count = 3, work = 0, cost = 0, budget = -1, most = -1), Option.None, 0, Option.None, []).count => 3
+    ranTask(noFacts(), Check.State.envEmpty(), Pace(count = 3, work = 0, cost = 0, budget = -1, most = -1, traces = []), Option.None, 0, Option.None, []).count => 3
 
 fn overBudget(pace: Pace) -> Bool
     ? "A job was checked, and the work done reached the budget, or the jobs checked the most allowed (QuantaOfWork in Check.Queue)."
     Bool.and(pace.count > 0, Bool.or(Bool.and(pace.budget >= 0, pace.work >= pace.budget), Bool.and(pace.most >= 0, pace.count >= pace.most)))
 
 verify overBudget
-    overBudget(Pace(count = 1, work = 5, cost = 0, budget = 5, most = -1)) => true
-    overBudget(Pace(count = 0, work = 5, cost = 0, budget = 5, most = -1)) => false
-    overBudget(Pace(count = 1, work = 5, cost = 0, budget = -1, most = -1)) => false
+    overBudget(Pace(count = 1, work = 5, cost = 0, budget = 5, most = -1, traces = [])) => true
+    overBudget(Pace(count = 0, work = 5, cost = 0, budget = 5, most = -1, traces = [])) => false
+    overBudget(Pace(count = 1, work = 5, cost = 0, budget = -1, most = -1, traces = [])) => false
 
 fn paced(pace: Pace, k: Facts, j: Job) -> Pace
     ? "One more job checked, with the work it took (whnf results stored) and what it was reckoned to cost."
     Pace.update(pace, count = pace.count + 1, work = pace.work + k.work, cost = pace.cost + jobCost(j))
 
 verify paced
-    paced(Pace(count = 0, work = 0, cost = 0, budget = -1, most = -1), noFacts(), job2("a", 0)).cost => perDecl()
+    paced(Pace(count = 0, work = 0, cost = 0, budget = -1, most = -1, traces = []), noFacts(), job2("a", 0)).cost => perDecl()
 
 fn preCost(ps: List<Pre>, acc: Int) -> Int
     ? "What jobs not yet checked are reckoned to cost (jobCost)."
@@ -1018,18 +1057,119 @@ verify preJob
     preJob(Pre.Read(job2("a", 1))).pos => 1
 
 verify taskLoop
-    taskLoop([], Check.State.envEmpty(), Check.State.limitsOf(65536, Memory.Fast), noFacts(), Pace(count = 2, work = 0, cost = 0, budget = -1, most = -1), Option.None, 0).count => 2
-    taskLoop([Pre.Read(job2("a", 9))], Check.State.envEmpty(), Check.State.limitsOf(65536, Memory.Fast), noFacts(), Pace(count = 0, work = 0, cost = 0, budget = -1, most = -1), Option.Some(Fail.Reject("x")), 4).count => 0
+    taskLoop([], Check.State.envEmpty(), Check.State.limitsOf(65536, Memory.Fast), noFacts(), Pace(count = 2, work = 0, cost = 0, budget = -1, most = -1, traces = []), Option.None, 0).count => 2
+    taskLoop([Pre.Read(job2("a", 9))], Check.State.envEmpty(), Check.State.limitsOf(65536, Memory.Fast), noFacts(), Pace(count = 0, work = 0, cost = 0, budget = -1, most = -1, traces = []), Option.Some(Fail.Reject("x")), 4).count => 0
 
 fn taskStep(p: Pre, rest: List<Pre>, env: Env, limits: Limits, kept: Facts, pace: Pace, fail: Option<Fail>, at: Int) -> Done
     ? "A job checked with the facts moved into its checker (chunkStep), or declined when its block could not be read."
     match p
-        Pre.Read(j) -> taskNext(jobChecks(j, St.update(checkerFor(env, j), limits = limits, closed = kept.closed, unfoldCache = kept.unfolds, levelTypes = kept.types, vars = kept.vars, lctx = kept.lctx, next = kept.next, topLevel = kept.topLevel, inferCache = kept.inferCache, checkCache = kept.checkCache, whnfCache = kept.whnfCache, coreCache = kept.coreCache, eqOk = kept.eqOk, eqFail = kept.eqFail, eqNo = kept.eqNo, rules = kept.rules)), p, j, rest, env, limits, pace, fail, at)
+        Pre.Read(j) -> match Check.State.envKompot(env) == 0
+            false -> kompotStep(j, p, rest, env, limits, kept, pace, fail, at, Check.State.trapOf(env, j.pos))
+            true -> taskNext(jobChecks(j, St.update(checkerFor(env, j), limits = limits, closed = kept.closed, unfoldCache = kept.unfolds, levelTypes = kept.types, vars = kept.vars, lctx = kept.lctx, next = kept.next, topLevel = kept.topLevel, inferCache = kept.inferCache, checkCache = kept.checkCache, whnfCache = kept.whnfCache, coreCache = kept.coreCache, eqOk = kept.eqOk, eqFail = kept.eqFail, eqNo = kept.eqNo, rules = kept.rules)), p, j, rest, env, limits, pace, fail, at)
         Pre.Unread(j, e) -> taskLoop(rest, env, limits, noFacts(), pace, Option.Some(failNamed(e, j.head.name)), j.pos)
         Pre.Later(_) -> ranTask(kept, env, pace, fail, at, Option.None, List.prepend(p, rest))
 
 verify taskStep
-    taskStep(Pre.Unread(job2("a", 3), Fail.Decline("gone")), [], Check.State.envEmpty(), Check.State.limitsOf(65536, Memory.Fast), noFacts(), Pace(count = 0, work = 0, cost = 0, budget = -1, most = -1), Option.None, 0).fail => Option.Some(Fail.Decline("a.x: gone"))
+    taskStep(Pre.Unread(job2("a", 3), Fail.Decline("gone")), [], Check.State.envEmpty(), Check.State.limitsOf(65536, Memory.Fast), noFacts(), Pace(count = 0, work = 0, cost = 0, budget = -1, most = -1, traces = []), Option.None, 0).fail => Option.Some(Fail.Decline("a.x: gone"))
+
+decision DeclarationsAlone
+    date = "2026-12-05"
+    reason =
+        "A Kompot trace says what one declaration's check read (Kompot 6),"
+        "so with --brew, and for the sample --drink checks with the trap,"
+        "a declaration is checked with nothing another declaration found:"
+        "no facts kept from the one before it (Facts, Check.State's caches,"
+        "the closed terms, the rules derived) and no proof block a worker"
+        "held for another (Env.held), since what the earlier one read is in"
+        "its trace, not this one's. Only a declaration checked again after"
+        "it stopped for a block it wanted (Fail.Wants) goes on from what its"
+        "own stopped attempt found, its reads with it: the facts carry its"
+        "position (stamp). A declaration a trap fired in, or whose reach of a"
+        "recursor was found otherwise than stored, fails the run (Kompot"
+        "7.2, 6: no file is written). A sampled declaration that fails at all"
+        "fails the run as a decline that asks for a full check, never as a"
+        "rejection: the trap hides what the file declares; so does a failure"
+        "a trapped check swallowed and went on from (recheck: ruled,"
+        "etaBranch), since the trap may have caused it. Declarations"
+        "--drink checks without the trap keep facts as a plain run does, but"
+        "none from a trapped one, found under the view the trap cut: facts"
+        "stamped with a declaration's position (a stopped attempt's) go to"
+        "that declaration only, never to another."
+    chosen = "DeclarationsAlone"
+    rejected = ["FactsStampedPerConstant", "SharedFactsMarkedUncarryable"]
+    impacts = [kompotStep, kompotNext, kompotKept]
+
+fn kompotStep(j: Job, p: Pre, rest: List<Pre>, env: Env, limits: Limits, kept: Facts, pace: Pace, fail: Option<Fail>, at: Int, trap: Option<List<Tuple<Name, Int>>>) -> Done
+    ? "A job checked with Kompot on: alone, from no facts, no blocks held and an empty recorder, but for a check of the same declaration again after a block it wanted (DeclarationsAlone); with --drink, a job outside the sample as a plain run checks it."
+    again = kept.stamp == j.pos
+    alone = Bool.or(Check.State.envKompot(env) == 1, trap != Option.None)
+    stale = Bool.and(kept.stamp >= 0, Bool.not(again))
+    k = match Bool.or(Bool.and(alone, Bool.not(again)), stale)
+        true -> noFacts()
+        false -> kept
+    env2 = match Bool.and(alone, Bool.not(again))
+        true -> Check.State.envWithHeld(env, {})
+        false -> env
+    st0 = St.update(checkerFor(env2, j), limits = limits, closed = k.closed, unfoldCache = k.unfolds, levelTypes = k.types, vars = k.vars, lctx = k.lctx, next = k.next, topLevel = k.topLevel, inferCache = k.inferCache, checkCache = k.checkCache, whnfCache = k.whnfCache, coreCache = k.coreCache, eqOk = k.eqOk, eqFail = k.eqFail, eqNo = k.eqNo, rules = k.rules)
+    st1 = match alone
+        false -> st0
+        true -> match again
+            true -> Check.State.kompotWith(Check.State.kompotChecker(st0, trap), k.kompot)
+            false -> Check.State.kompotChecker(st0, trap)
+    kompotNext(jobChecks(j, st1), p, j, rest, env2, limits, pace, fail, at, trap != Option.None)
+
+verify kompotStep
+    kompotStep(job2("a", 0), Pre.Read(job2("a", 0)), [], Check.State.envKompotSet(Check.State.envEmpty(), 1, {}, {}), Check.State.limitsOf(65536, Memory.Fast), noFacts(), Pace(count = 0, work = 0, cost = 0, budget = -1, most = -1, traces = []), Option.None, 0, Option.None).count => 1
+    List.len(kompotStep(job2("a", 0), Pre.Read(job2("a", 0)), [], Check.State.envKompotSet(Check.State.envEmpty(), 1, {}, {}), Check.State.limitsOf(65536, Memory.Fast), noFacts(), Pace(count = 0, work = 0, cost = 0, budget = -1, most = -1, traces = []), Option.None, 0, Option.None).traces) => 1
+
+fn kompotNext(r: Result<Facts, Fail>, p: Pre, j: Job, rest: List<Pre>, env: Env, limits: Limits, pace: Pace, fail: Option<Fail>, at: Int, trapped: Bool) -> Done
+    ? "On to the next job as taskNext goes, with the declaration's trace kept when --brew writes one; a fired trap, a reach found otherwise than stored, or any failure of a trapped declaration fails the run (DeclarationsAlone)."
+    match r
+        Result.Ok(k) -> match kompotFault(Check.State.kompotFlags(k.kompot), trapped)
+            Option.Some(why) -> taskLoop(rest, env, limits, noFacts(), pace, Option.Some(Fail.Decline("kompot: {Core.Names.render(j.head.name)}: {why}; run a full check")), j.pos)
+            Option.None -> taskLoop(rest, env, limits, kompotKept(k, Check.State.envKompot(env), trapped), Pace.update(paced(pace, k, j), traces = tracedOf(env, j.pos, k.kompot, pace.traces)), fail, at)
+        Result.Err(Fail.Wants(w, st)) -> ranTask(Facts.update(carried(st), stamp = j.pos), env, pace, fail, at, Option.Some(w), List.prepend(p, rest))
+        Result.Err(e) -> match trapped
+            false -> taskLoop(rest, env, limits, noFacts(), pace, Option.Some(failNamed(e, j.head.name)), j.pos)
+            true -> taskLoop(rest, env, limits, noFacts(), pace, Option.Some(Fail.Decline("kompot: {Core.Names.render(j.head.name)} was not accepted with the trap ({failText(e)}); run a full check")), j.pos)
+
+verify kompotNext
+    kompotNext(Result.Err(Fail.Reject("bad")), Pre.Read(job2("a", 6)), job2("a", 6), [], Check.State.envEmpty(), Check.State.limitsOf(65536, Memory.Fast), Pace(count = 0, work = 0, cost = 0, budget = -1, most = -1, traces = []), Option.None, 0, true).fail => Option.Some(Fail.Decline("kompot: a.x was not accepted with the trap (rejected: bad); run a full check"))
+
+fn kompotFault(flags: Int, trapped: Bool) -> Option<String>
+    ? "Why an accepted declaration's recorder fails the run: a trap that fired (256), a reach found otherwise than stored (512), and under the trap a failure swallowed (recheck, 2: the trap may have caused it)."
+    match Bits.and(flags, 256) != 0
+        true -> Option.Some("a part outside its carried trace was opened (the trap fired)")
+        false -> match Bits.and(flags, 512) != 0
+            true -> Option.Some("a definition's reach of a recursor found through recorded opens differs from the stored one")
+            false -> match Bool.and(trapped, Bits.and(flags, 2) != 0)
+                true -> Option.Some("a failure under the trap was swallowed (recheck), which the trap may have caused")
+                false -> Option.None
+
+verify kompotFault
+    kompotFault(2, false) => Option.None
+    kompotFault(2, true) == Option.None => false
+    kompotFault(258, false) == Option.None => false
+    kompotFault(512, false) == Option.None => false
+
+fn kompotKept(k: Facts, mode: Int, trapped: Bool) -> Facts
+    ? "The facts the next job begins with: none after a declaration checked alone, what a plain one found otherwise (DeclarationsAlone)."
+    match Bool.or(mode == 1, trapped)
+        true -> noFacts()
+        false -> Facts.update(k, kompot = Kompot.Off, stamp = -1)
+
+verify kompotKept
+    kompotKept(noFacts(), 1, false).stamp => -1
+
+fn tracedOf(env: Env, pos: Int, k: Kompot, acc: List<KTrace>) -> List<KTrace>
+    ? "The declaration's trace added, its reads packed, when --brew writes one (TracesPackedWhenAccepted in Check.State)."
+    match Check.State.envKompot(env) == 1
+        false -> acc
+        true -> List.prepend(Check.State.kompotTrace(env, pos, k), acc)
+
+verify tracedOf
+    tracedOf(Check.State.envKompotSet(Check.State.envEmpty(), 2, {}, {}), 0, Kompot.Off, []) => []
+    List.len(tracedOf(Check.State.envKompotSet(Check.State.envEmpty(), 1, {}, {}), 0, Kompot.Off, [])) => 1
 
 fn taskNext(r: Result<Facts, Fail>, p: Pre, j: Job, rest: List<Pre>, env: Env, limits: Limits, pace: Pace, fail: Option<Fail>, at: Int) -> Done
     ? "On to the next job; a job that wants a block ends the run here, with the facts its stopped check found and the jobs left, itself first (chunkNext)."
@@ -1039,8 +1179,8 @@ fn taskNext(r: Result<Facts, Fail>, p: Pre, j: Job, rest: List<Pre>, env: Env, l
         Result.Err(e) -> taskLoop(rest, env, limits, noFacts(), pace, Option.Some(failNamed(e, j.head.name)), j.pos)
 
 verify taskNext
-    taskNext(Result.Err(Fail.Reject("bad")), Pre.Read(job2("a", 6)), job2("a", 6), [], Check.State.envEmpty(), Check.State.limitsOf(65536, Memory.Fast), Pace(count = 0, work = 0, cost = 0, budget = -1, most = -1), Option.None, 0).at => 6
-    taskNext(Result.Ok(noFacts()), Pre.Read(job2("a", 6)), job2("a", 6), [], Check.State.envEmpty(), Check.State.limitsOf(65536, Memory.Fast), Pace(count = 1, work = 0, cost = 0, budget = -1, most = -1), Option.None, 0).count => 2
+    taskNext(Result.Err(Fail.Reject("bad")), Pre.Read(job2("a", 6)), job2("a", 6), [], Check.State.envEmpty(), Check.State.limitsOf(65536, Memory.Fast), Pace(count = 0, work = 0, cost = 0, budget = -1, most = -1, traces = []), Option.None, 0).at => 6
+    taskNext(Result.Ok(noFacts()), Pre.Read(job2("a", 6)), job2("a", 6), [], Check.State.envEmpty(), Check.State.limitsOf(65536, Memory.Fast), Pace(count = 1, work = 0, cost = 0, budget = -1, most = -1, traces = []), Option.None, 0).count => 2
 
 fn blockMissing(d: Done, e: Fail) -> Done
     ? "A run stopped for a block that could not be read: the job that wanted it declined (wanted), the rest left to check from no facts."
@@ -1049,7 +1189,7 @@ fn blockMissing(d: Done, e: Fail) -> Done
         [p, ..rest] -> Done.update(d, kept = noFacts(), fail = Option.Some(failNamed(e, nameOf(p))), at = posOf(p), wants = Option.None, left = rest)
 
 verify blockMissing
-    blockMissing(Done(kept = noFacts(), held = {}, count = 0, fail = Option.None, at = 0, wants = Option.None, left = [Pre.Read(job2("a", 7))], work = 0, cost = 0), Fail.Decline("short")).at => 7
+    blockMissing(Done(kept = noFacts(), held = {}, count = 0, fail = Option.None, at = 0, wants = Option.None, left = [Pre.Read(job2("a", 7))], work = 0, cost = 0, traces = []), Fail.Decline("short")).at => 7
 
 fn nameOf(p: Pre) -> Name
     ? "A job's declaration's name."
@@ -1063,14 +1203,14 @@ verify nameOf
 
 fn tally(fail: Option<Fail>, at: Int, count: Int) -> Checked
     ? "What all the runs found together, for combine."
-    Checked(failure = fail, at = at, count = count, kept = noFacts())
+    Checked(failure = fail, at = at, count = count, kept = noFacts(), traces = [])
 
 verify tally
     tally(Option.None, 0, 3).count => 3
 
 fn laneEnded(kept: Facts) -> Checked
     ? "The facts a worker's last run kept, held to the end (FactsHeldToExit)."
-    Checked(failure = Option.None, at = 0, count = 0, kept = kept)
+    Checked(failure = Option.None, at = 0, count = 0, kept = kept, traces = [])
 
 verify laneEnded
     laneEnded(noFacts()).count => 0
@@ -1410,7 +1550,7 @@ fn runWorkers(groups: List<List<Chunk>>) -> List<Checked>
         _ -> halves(List.take(groups, Int.div(List.len(groups), 2)), List.drop(groups, Int.div(List.len(groups), 2)))
 
 verify runWorkers
-    runWorkers([[], []]) => [Checked(failure = Option.None, at = 0, count = 0, kept = noFacts()), Checked(failure = Option.None, at = 0, count = 0, kept = noFacts())]
+    runWorkers([[], []]) => [Checked(failure = Option.None, at = 0, count = 0, kept = noFacts(), traces = []), Checked(failure = Option.None, at = 0, count = 0, kept = noFacts(), traces = [])]
 
 fn halves(left: List<List<Chunk>>, right: List<List<Chunk>>) -> List<Checked>
     ? "The two halves at once."
@@ -1427,11 +1567,11 @@ fn checkGroup(g: List<Chunk>) -> Checked
     groupLoop(g, {}, noFacts(), 0, Option.None, 0)
 
 verify checkGroup
-    checkGroup([]) => Checked(failure = Option.None, at = 0, count = 0, kept = noFacts())
+    checkGroup([]) => Checked(failure = Option.None, at = 0, count = 0, kept = noFacts(), traces = [])
 
 fn noFacts() -> Facts
     ? "No facts kept yet."
-    Facts(closed = Core.Cache.empty(), unfolds = Core.Cache.empty(), types = Core.Cache.empty(), vars = Core.Cache.empty(), lctx = Locals.NoLocals, next = 0, topLevel = 0, inferCache = Core.Cache.empty(), checkCache = Core.Cache.empty(), whnfCache = Core.Cache.empty(), coreCache = Core.Cache.empty(), eqOk = Core.Cache.empty(), eqFail = Core.Cache.empty(), eqNo = Core.Cache.empty(), rules = {}, work = 0)
+    Facts(closed = Core.Cache.empty(), unfolds = Core.Cache.empty(), types = Core.Cache.empty(), vars = Core.Cache.empty(), lctx = Locals.NoLocals, next = 0, topLevel = 0, inferCache = Core.Cache.empty(), checkCache = Core.Cache.empty(), whnfCache = Core.Cache.empty(), coreCache = Core.Cache.empty(), eqOk = Core.Cache.empty(), eqFail = Core.Cache.empty(), eqNo = Core.Cache.empty(), rules = {}, work = 0, kompot = Kompot.Off, stamp = -1)
 
 verify noFacts
     Core.Cache.size(noFacts().unfolds) => 0
@@ -1440,7 +1580,7 @@ fn groupLoop(g: List<Chunk>, held: Map<Int, Bytes>, kept: Facts, count: Int, fai
     ? "Run after run, with the proof blocks the worker holds (BlockReadForItsCheck); fail is the failure found so far, at its position in the file."
     ! [Console.error, Disk.readBytesAt, Time.unixMs]
     match g
-        [] -> Checked(failure = fail, at = at, count = count, kept = kept)
+        [] -> Checked(failure = fail, at = at, count = count, kept = kept, traces = [])
         [c, ..rest] -> begun(c, held, rest, kept, count, fail, at)
 
 verify groupLoop
@@ -1525,7 +1665,7 @@ fn checkChunk(c: Chunk) -> Checked
     chunkLoop(c.jobs, c.env, c.limits, [], noFacts(), 0, Option.None, 0)
 
 verify checkChunk
-    checkChunk(Chunk(env = Check.State.envEmpty(), jobs = [], limits = Check.State.limitsOf(65536, Memory.Fast))) => Checked(failure = Option.None, at = 0, count = 0, kept = noFacts())
+    checkChunk(Chunk(env = Check.State.envEmpty(), jobs = [], limits = Check.State.limitsOf(65536, Memory.Fast))) => Checked(failure = Option.None, at = 0, count = 0, kept = noFacts(), traces = [])
 
 fn chunkLoop(jobs: List<Job>, env: Env, limits: Limits, more: List<Chunk>, kept: Facts, count: Int, fail: Option<Fail>, at: Int) -> Checked
     ? "One job after another, then the next run, until one fails. Each job gets its proof block read (BlockReadForItsCheck) and the facts kept from the ones before it."
@@ -1569,7 +1709,7 @@ fn chunkNext(r: Result<Facts, Fail>, j: Job, env: Env, limits: Limits, rest: Lis
         Result.Err(e) -> failedHere(failNamed(e, j.head.name), j, env, limits, rest, more, count, fail, at)
 
 verify chunkNext
-    chunkNext(Result.Err(Fail.Reject("bad")), Job(pos = 4, upTo = 0, head = Head(name = Core.Names.str(Core.Names.anon(), "x"), params = [], ty = Core.Exprs.bvar(0)), value = Option.None, isThm = false), Check.State.envEmpty(), Check.State.limitsOf(65536, Memory.Fast), [], [], 0, Option.None, 0) => Checked(failure = Option.Some(Fail.Reject("x: bad")), at = 4, count = 0, kept = noFacts())
+    chunkNext(Result.Err(Fail.Reject("bad")), Job(pos = 4, upTo = 0, head = Head(name = Core.Names.str(Core.Names.anon(), "x"), params = [], ty = Core.Exprs.bvar(0)), value = Option.None, isThm = false), Check.State.envEmpty(), Check.State.limitsOf(65536, Memory.Fast), [], [], 0, Option.None, 0) => Checked(failure = Option.Some(Fail.Reject("x: bad")), at = 4, count = 0, kept = noFacts(), traces = [])
 
 fn failedHere(f: Fail, j: Job, env: Env, limits: Limits, rest: List<Job>, more: List<Chunk>, count: Int, fail: Option<Fail>, at: Int) -> Checked
     ? "A failure found, said at once when asked (ProgressFromWorkers), and checking goes on before it."
@@ -1599,7 +1739,7 @@ fn combine(a: Admitted, results: List<Checked>) -> Result<Run, Fail>
     firstOf(results, a.failure, a.at, 0, a)
 
 verify combine
-    combine(emptyAdmitted(), [Checked(failure = Option.Some(Fail.Reject("b")), at = 9, count = 0, kept = noFacts()), Checked(failure = Option.Some(Fail.Reject("a")), at = 2, count = 0, kept = noFacts())]) => Result.Err(Fail.Reject("a"))
+    combine(emptyAdmitted(), [Checked(failure = Option.Some(Fail.Reject("b")), at = 9, count = 0, kept = noFacts(), traces = []), Checked(failure = Option.Some(Fail.Reject("a")), at = 2, count = 0, kept = noFacts(), traces = [])]) => Result.Err(Fail.Reject("a"))
 
 fn firstOf(rs: List<Checked>, best: Option<Fail>, bestAt: Int, count: Int, a: Admitted) -> Result<Run, Fail>
     ? "Keeps the earliest failure seen so far."
@@ -1826,7 +1966,7 @@ decision LimitsFromReuseDistances
 fn carried(st: St) -> Facts
     ? "What checking takes from a declaration to the next: the facts about closed terms; the values and constant types instantiated at universe levels, which depend on the levels as written, not on what they mean in a declaration; and, since a free variable is made of its type and value and how many of its kind are open around it (CountedVariables), the variables made so far with their context, and what was found by inference, checking, reduction and comparison about terms holding them, which holds wherever the same variables appear. What was found by checking terms with a universe parameter is kept under the declaration's parameters (ParamsInTheKey). Each map is emptied past its limit, a multiple of the unit set by what its entries are used again at and cost to keep (LimitsFromReuseDistances), the closed terms only in the low-memory mode (LowMemoryMode); when the variables are, their context and every map that may hold a variable go with them, so no kept result names a variable that is gone."
     full = Core.Cache.size(st.vars) > st.limits.vars
-    Facts(closed = bounded(st.closed, st.limits.closed), unfolds = bounded(st.unfoldCache, st.limits.unfold), types = bounded(st.levelTypes, st.limits.types), vars = bounded(st.vars, st.limits.vars), lctx = localsKept(st.lctx, full), next = st.next, topLevel = st.topLevel, inferCache = openKept(st.inferCache, full, st.limits.infer), checkCache = openKept(st.checkCache, full, st.limits.check), whnfCache = openKept(st.whnfCache, full, st.limits.whnf), coreCache = openKept(st.coreCache, full, st.limits.core), eqOk = openKept(st.eqOk, full, st.limits.eqOk), eqFail = openKept(st.eqFail, full, st.limits.eqFail), eqNo = openKept(st.eqNo, full, st.limits.eqNo), rules = st.rules, work = st.whnfStores)
+    Facts(closed = bounded(st.closed, st.limits.closed), unfolds = bounded(st.unfoldCache, st.limits.unfold), types = bounded(st.levelTypes, st.limits.types), vars = bounded(st.vars, st.limits.vars), lctx = localsKept(st.lctx, full), next = st.next, topLevel = st.topLevel, inferCache = openKept(st.inferCache, full, st.limits.infer), checkCache = openKept(st.checkCache, full, st.limits.check), whnfCache = openKept(st.whnfCache, full, st.limits.whnf), coreCache = openKept(st.coreCache, full, st.limits.core), eqOk = openKept(st.eqOk, full, st.limits.eqOk), eqFail = openKept(st.eqFail, full, st.limits.eqFail), eqNo = openKept(st.eqNo, full, st.limits.eqNo), rules = st.rules, work = st.whnfStores, kompot = st.kompot, stamp = -1)
 
 fn openKept(m: Map<Core.Exprs.Key, Bucket>, full: Bool, limit: Int) -> Map<Core.Exprs.Key, Bucket>
     ? "A map that may hold free variables: emptied with the variables, else past its own limit."
@@ -1888,12 +2028,12 @@ fn prepared(env: Env, d: Decl) -> Result<Addition, Fail>
             true -> Result.Ok(Addition.Skipped)
             false -> deferred(env, h, Option.None, false, Const.CAxiom(h, false))
         Decl.Defn(h, v, hints, safety, _) -> match safety
-            Safety.Safe -> deferred(env, h, Option.Some(Proof.Built(v)), false, Const.CDefn(h, v, hints, safety, Check.Tc.reachesRecursor(env, v)))
+            Safety.Safe -> deferred(env, h, Option.Some(Proof.Built(v)), false, Const.CDefn(h, Check.State.seal(v), Check.State.sealHints(hints), safety, Check.Tc.reachesRecursor(env, v)))
             _ -> Result.Ok(Addition.Skipped)
-        Decl.Thm(h, p, _) -> deferred(env, h, Option.Some(p), true, Const.CThm(h, p))
+        Decl.Thm(h, p, _) -> deferred(env, h, Option.Some(p), true, Const.CThm(h, Check.State.sealProof(p)))
         Decl.Opaq(h, v, unsafe, _) -> match unsafe
             true -> Result.Ok(Addition.Skipped)
-            false -> deferred(env, h, Option.Some(Proof.Built(v)), false, Const.COpaque(h, v, unsafe))
+            false -> deferred(env, h, Option.Some(Proof.Built(v)), false, Const.COpaque(h, Check.State.seal(v), unsafe))
         Decl.Quot(h, kind) -> Result.Ok(Addition.Derived(Check.IndAdd.addQuotDecl(env, h, kind)?))
         Decl.Induct(types, ctors, recs) -> match anyUnsafe(types)
             true -> unsafeBlock(types, ctors, recs)
