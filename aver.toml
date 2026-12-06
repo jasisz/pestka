@@ -23,3 +23,12 @@ schema = 1
 [[providers.bindings]]
 capability = "Runs"
 work = "Check.Decl.runTask"
+
+# Kompot files (kompot.av): written with --brew and read with --drink by
+# the susz crate. A plain run never reaches it.
+[[providers.bindings]]
+capability = "Kompot"
+crate = "kompot_host"
+package = "kompot-host"
+path = "kompot-host"
+factory = "binding"
