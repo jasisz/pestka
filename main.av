@@ -8,8 +8,8 @@ module Main
         "checked instead: checked: <names> (subset; ...), 0; rejected and"
         "declined as before; index invalid: <why>, 2, which is no verdict on"
         "the file."
-    depends [Core.Names, Check.State, Check.Decl, Check.Queue, Runs, Wait, Export.Stream, Export.Tables, Export.Susz, Export.Pack]
-    effects [Args.get, Console.error, Console.print, Disk.readBytesAt, Disk.size, Disk.writeBytes, Disk.appendBytes, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
+    depends [Core.Names, Core.Decls, Check.State, Check.Decl, Check.Queue, Runs, Wait, Kompot, Export.Stream, Export.Tables, Export.Susz, Export.Pack]
+    effects [Args.get, Console.error, Console.print, Disk.readBytesAt, Disk.size, Disk.writeBytes, Disk.appendBytes, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.begin, Kompot.end]
 
 record Verdict
     code: Int
@@ -21,13 +21,13 @@ record Held
 
 fn main() -> Int
     ? "Reads the file, checks it and ends with the exit status. The input and what checking found are a local of main when it ends, so the process ends without freeing them (FactsHeldToExit)."
-    ! [Args.get, Console.error, Console.print, Disk.appendBytes, Disk.readBytesAt, Disk.size, Disk.writeBytes, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
+    ! [Args.get, Console.error, Console.print, Disk.appendBytes, Disk.readBytesAt, Disk.size, Disk.writeBytes, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.begin, Kompot.end]
     h = ran(Args.get())
     h.verdict.code
 
 fn ran(args: List<String>) -> Held
     ? "pestka pack, or the check the arguments ask for, with what main holds to the end (FactsHeldToExit)."
-    ! [Console.error, Console.print, Disk.appendBytes, Disk.readBytesAt, Disk.size, Disk.writeBytes, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
+    ! [Console.error, Console.print, Disk.appendBytes, Disk.readBytesAt, Disk.size, Disk.writeBytes, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.begin, Kompot.end]
     match args
         ["pack", ..rest] -> statusOnly(packArgs(withoutIndexFlag(rest, []), List.contains(rest, "--no-index") == false))
         _ -> checked(args)
@@ -80,10 +80,13 @@ verify withoutIndexFlag
 
 fn checked(args: List<String>) -> Held
     ? "Reads and checks the file the arguments name, or with --only NAMES the declarations named; the verdict, with the input."
-    ! [Console.error, Console.print, Disk.appendBytes, Disk.readBytesAt, Disk.size, Disk.writeBytes, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
-    match onlyOf(args)
-        Option.Some(names) -> checkedPart(withoutOnly(args, []), names)
-        Option.None -> checkedWhole(args)
+    ! [Console.error, Console.print, Disk.appendBytes, Disk.readBytesAt, Disk.size, Disk.writeBytes, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.begin, Kompot.end]
+    k = kompotOf(args)
+    match Bool.and(k.brew == "", k.drink == "")
+        false -> kompotChecked(kompotless(args, []), k)
+        true -> match onlyOf(args)
+            Option.Some(names) -> checkedPart(withoutOnly(args, []), names)
+            Option.None -> checkedWhole(args)
 
 fn checkedWhole(args: List<String>) -> Held
     ? "Reads and checks the whole file; the verdict, with the input, both handed back for main to hold (FactsHeldToExit)."
@@ -272,7 +275,7 @@ fn input(args: List<String>) -> Outcome
     match args
         [path] -> fileOf(path, 4)
         [path, n] -> fileOf(path, workersOf(n))
-        _ -> Outcome.Declined("usage: pestka [--high-memory] [--reorder-always] [--show-placed] [--progress] [--dealt] FILE [WORKERS] | pestka --only NAME[,NAME...] FILE.susz [WORKERS] | pestka pack [--no-index] FILE.ndjson FILE.susz [WORKERS]")
+        _ -> Outcome.Declined("usage: pestka [--high-memory] [--reorder-always] [--show-placed] [--progress] [--dealt] [--brew K | --drink K] FILE [WORKERS] | pestka --only NAME[,NAME...] FILE.susz [WORKERS] | pestka pack [--no-index] FILE.ndjson FILE.susz [WORKERS]")
 
 fn fileOf(path: String, workers: Int) -> Outcome
     ? "A Susz file by its signature, otherwise lean4export's ndjson, packed into Susz 1 in memory and read as Susz (NdjsonThroughSusz)."
@@ -399,3 +402,522 @@ fn declined(why: String) -> Int
     ! [Console.print]
     Console.print("declined: {why}")
     2
+
+
+record Kom
+    brew: String
+    drink: String
+    sample: Int
+    seed: Int
+    bad: String
+
+decision KompotOptions
+    date = "2026-12-05"
+    reason =
+        "--brew K writes a Kompot file K with what each declaration's check"
+        "read; --drink K checks with a file susz kompot carry wrote, skipping"
+        "the declarations it carried but a sample checked with the trap"
+        "(Kompot 0, susz docs/kompot.md, sections 7 and 9). Both check from"
+        "the queue on any number of workers, each declaration alone"
+        "(DeclarationsAlone in Check.Decl). --ground is refused with them:"
+        "the ground machine takes values without recording them (ValuesSealed"
+        "in Check.State); so are --dealt and --only, which take paths that do"
+        "not record, an ndjson input, whose Susz file is never written, and"
+        "both together, not done yet. --kompot-sample N and --kompot-seed S"
+        "set the sample, as Gruszka's do. Inductive blocks and quotients are"
+        "checked when admitted and marked to be checked again (recheck): they"
+        "are never carried. A plain run is the path it was: the options are"
+        "looked for once and the checker records nothing."
+    chosen = "KompotOptions"
+    rejected = ["KompotOnEveryPath", "BrewAndDrinkTogether"]
+    impacts = [kompotOf, kompotChecked, brewed, drunk]
+
+fn kompotOf(args: List<String>) -> Kom
+    ? "The Kompot options among the arguments; empty paths when they are not given, -1 for a sample or seed not given, and why the options are not usable when they are not."
+    sample = intOf(valueOf(args, "--kompot-sample"))
+    seed = intOf(valueOf(args, "--kompot-seed"))
+    Kom(brew = Option.withDefault(valueOf(args, "--brew"), ""), drink = Option.withDefault(valueOf(args, "--drink"), ""), sample = sample, seed = seed, bad = kompotBad(args))
+
+verify kompotOf
+    kompotOf(["--brew", "k", "f"]).brew => "k"
+    kompotOf(["f"]).drink => ""
+    kompotOf(["--drink", "k", "--kompot-seed", "7", "f"]).seed => 7
+    kompotOf(["--brew", "k", "--ground", "f"]).bad == "" => false
+
+fn kompotBad(args: List<String>) -> String
+    ? "Why the Kompot options cannot be used with the others given (KompotOptions); empty when they can."
+    match List.contains(args, "--ground")
+        true -> "--ground does not record what it reads, so it cannot be used with --brew or --drink"
+        false -> match List.contains(args, "--dealt")
+            true -> "--dealt cannot be used with --brew or --drink"
+            false -> match onlyOf(args) != Option.None
+                true -> "--only cannot be used with --brew or --drink"
+                false -> match Bool.and(valueOf(args, "--brew") != Option.None, valueOf(args, "--drink") != Option.None)
+                    true -> "--brew and --drink together are not supported yet"
+                    false -> match Bool.or(Bool.or(valueOf(args, "--brew") == Option.Some(""), valueOf(args, "--drink") == Option.Some("")), Bool.or(List.contains(args, "--brew") == (valueOf(args, "--brew") == Option.None), List.contains(args, "--drink") == (valueOf(args, "--drink") == Option.None)))
+                        true -> "--brew K and --drink K need a file"
+                        false -> ""
+
+verify kompotBad
+    kompotBad(["--brew", "k", "f"]) => ""
+    kompotBad(["--drink", "k", "--dealt", "f"]) => "--dealt cannot be used with --brew or --drink"
+
+fn valueOf(args: List<String>, flag: String) -> Option<String>
+    ? "The argument after flag, when flag is given with one."
+    match args
+        [] -> Option.None
+        [a] -> Option.None
+        [a, b, ..rest] -> match a == flag
+            true -> Option.Some(b)
+            false -> valueOf(List.prepend(b, rest), flag)
+
+verify valueOf
+    valueOf(["--brew", "k", "f"], "--brew") => Option.Some("k")
+    valueOf(["f", "--brew"], "--brew") => Option.None
+    valueOf([], "--brew") => Option.None
+
+fn intOf(v: Option<String>) -> Int
+    ? "A whole number given, -1 when none is or it is not one."
+    match v
+        Option.None -> -1
+        Option.Some(x) -> match Int.fromString(x)
+            Result.Ok(n) -> match n >= 0
+                true -> n
+                false -> -1
+            Result.Err -> -1
+
+verify intOf
+    intOf(Option.Some("12")) => 12
+    intOf(Option.Some("x")) => -1
+    intOf(Option.None) => -1
+
+fn kompotless(args: List<String>, acc: List<String>) -> List<String>
+    ? "The arguments without the Kompot options and their values."
+    match args
+        [] -> List.reverse(acc)
+        [a, ..rest] -> match Bool.or(Bool.or(a == "--brew", a == "--drink"), Bool.or(a == "--kompot-sample", a == "--kompot-seed"))
+            true -> kompotless(List.drop(rest, 1), acc)
+            false -> kompotless(rest, List.prepend(a, acc))
+
+verify kompotless
+    kompotless(["--brew", "k", "f", "--kompot-seed", "3", "2"], []) => ["f", "2"]
+    kompotless([], []) => []
+
+fn kompotChecked(args: List<String>, k: Kom) -> Held
+    ? "The whole file checked with --brew or --drink (KompotOptions), or why it is not."
+    ! [Console.error, Console.print, Disk.appendBytes, Disk.readBytesAt, Disk.size, Disk.writeBytes, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.begin, Kompot.end]
+    plain = withoutFlag(args, [])
+    match k.bad == ""
+        false -> statusOnly(declined(k.bad))
+        true -> match plain
+            [] -> statusOnly(declined("--brew and --drink need a Susz file: a Kompot file is bound to one"))
+            [path, ..rest] -> kompotBegun(Kompot.begin(path), rest, args, k)
+
+fn kompotBegun(pinned: Result<String, String>, rest: List<String>, args: List<String>, k: Kom) -> Held
+    ? "The file read and checked with Kompot once the executable and the file are pinned (Kompot rule 1: Kompot.begin before anything is read), or a decline saying why they could not be. From then on the file is read only by the path begin gave, the pinned file itself (PinnedFileRead), the signature too."
+    ! [Console.error, Console.print, Disk.appendBytes, Disk.readBytesAt, Disk.size, Disk.writeBytes, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.end]
+    match pinned
+        Result.Err(e) -> statusOnly(declined("kompot: {e}"))
+        Result.Ok(read) -> match Export.Susz.isSusz(read)
+            false -> statusOnly(declined("--brew and --drink need a Susz file: a Kompot file is bound to one"))
+            true -> kompotRead(input(List.prepend(read, rest)), read, workersIn(List.prepend(read, rest)), memoryIn(args), List.contains(args, "--reorder-always"), List.contains(args, "--progress"), k)
+
+decision PinnedFileRead
+    date = "2026-12-06"
+    reason =
+        "Kompot.begin pins the Susz file by an open descriptor, and the"
+        "runtime reads a file by its path, opening it again on each thread"
+        "at its first read, maybe minutes later. A path read again can name"
+        "another file by then: a symlink or a directory switched to another"
+        "file and back between begin and end passes end's checks while"
+        "Pestka checked the other file. So begin gives back a path to the"
+        "pinned descriptor itself (/dev/fd/N; /proc/self/fd/N on Linux),"
+        "which the host holds open to the end of the process, and with"
+        "--brew and --drink Pestka reads only that path: the signature, the"
+        "declarations, the proofs read when checked, on every worker. The"
+        "runtime reads at offsets, so the descriptor's shared offset on"
+        "macOS does not matter."
+    chosen = "PinnedFileRead"
+    rejected = ["PathReadAgain", "SniffBeforePin"]
+    impacts = [kompotChecked, kompotBegun]
+
+fn firstArg(args: List<String>) -> String
+    ? "The first argument, the file; empty when there is none."
+    match args
+        [] -> ""
+        [a, .._] -> a
+
+verify firstArg
+    firstArg(["f", "2"]) => "f"
+    firstArg([]) => ""
+
+fn kompotRead(o: Outcome, path: String, workers: Int, memory: Memory, always: Bool, say: Bool, k: Kom) -> Held
+    ? "The file read, then brewed or drunk; a file that is not read is reported as a plain run reports it."
+    ! [Console.error, Console.print, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.end]
+    match o
+        Outcome.Read(t) -> Held(verdict = kompotSummary(t, path, workers, memory, always, say, k), input = Option.Some(o))
+        _ -> Held(verdict = report(o, workers, memory, always, false, say, false), input = Option.Some(o))
+
+fn kompotSummary(p: Parsed, path: String, workers: Int, memory: Memory, always: Bool, say: Bool, k: Kom) -> Verdict
+    ? "Counts of what the file defines, then the check with Kompot."
+    ! [Console.error, Console.print, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.end]
+    Console.print("constants {p.constants}, declarations {List.len(p.decls)}, names {p.names}, levels {p.levels}, expressions {p.exprs}")
+    t = constTable(p.decls, 0, 0, {}, [], [], [])
+    match k.drink == ""
+        true -> brewed(p, path, workers, memory, always, say, k, t)
+        false -> drunk(p, path, workers, memory, always, say, k, t, Kompot.drink(k.drink, path, pestkaVersion(), settingsOf(memory), constCounts(p.decls, []), k.sample, k.seed))
+
+fn constCounts(ds: List<Decl>, acc: List<Int>) -> List<Int>
+    ? "Each declaration's number of constants, as constTable numbers them: what the Kompot host compares with the Susz file's."
+    match ds
+        [] -> List.reverse(acc)
+        [x, ..rest] -> constCounts(rest, List.prepend(List.len(Check.Decl.constNames(x)), acc))
+
+verify constCounts
+    constCounts([], []) => []
+    constCounts([Check.Decl.axiomNamed("a", true)], []) => [1]
+
+record Consts
+    ids: Map<Name, Int>
+    names: Vector<Name>
+    declOf: Vector<Int>
+    byDecl: Vector<List<Name>>
+
+fn constTable(ds: List<Decl>, d: Int, c: Int, ids: Map<Name, Int>, names: List<Name>, declOf: List<Int>, byDecl: List<List<Name>>) -> Consts
+    ? "Every constant of the file by its Kompot number (constants numbered in declaration order, each declaration's in the order of its records), and the declaration each belongs to."
+    match ds
+        [] -> Consts(ids = ids, names = Vector.fromList(List.reverse(names)), declOf = Vector.fromList(List.reverse(declOf)), byDecl = Vector.fromList(List.reverse(byDecl)))
+        [x, ..rest] -> constsOf(Check.Decl.constNames(x), rest, d, c, ids, names, declOf, List.prepend(Check.Decl.constNames(x), byDecl))
+
+fn constsOf(ns: List<Name>, rest: List<Decl>, d: Int, c: Int, ids: Map<Name, Int>, names: List<Name>, declOf: List<Int>, byDecl: List<List<Name>>) -> Consts
+    ? "One declaration's constants numbered from c."
+    match ns
+        [] -> constTable(rest, d + 1, c, ids, names, declOf, byDecl)
+        [n, ..more] -> constsOf(more, rest, d, c + 1, Map.set(ids, n, c), List.prepend(n, names), List.prepend(d, declOf), byDecl)
+
+verify constTable
+    Map.len(constTable([], 0, 0, {}, [], [], []).ids) => 0
+
+verify constsOf
+    Map.len(constsOf([], [], 0, 0, {}, [], [], []).ids) => 0
+
+fn pestkaVersion() -> String
+    ? "The version Kompot's PRODUCER names."
+    "0.2.4+kompot"
+
+verify pestkaVersion
+    pestkaVersion() => "0.2.4+kompot"
+
+fn settingsOf(m: Memory) -> String
+    ? "Kompot's PRODUCER settings: what of the options can change what Pestka reads or decides, the memory mode (its caches' limits)."
+    match m
+        Memory.Fast -> "kompot-traces 1; memory high"
+        Memory.Low -> "kompot-traces 1; memory low"
+        Memory.Bare -> "kompot-traces 1; memory bare"
+        _ -> "kompot-traces 1; ground"
+
+verify settingsOf
+    settingsOf(Memory.Low) => "kompot-traces 1; memory low"
+
+fn brewed(p: Parsed, path: String, workers: Int, memory: Memory, always: Bool, say: Bool, k: Kom, t: Consts) -> Verdict
+    ? "The file checked with --brew, then the Kompot file written, unless the check failed for Kompot's sake (DeclarationsAlone in Check.Decl) or the files pinned changed (Kompot rule 1: a decline, nothing written)."
+    ! [Console.error, Console.print, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.brew, Kompot.end]
+    c = Check.Queue.checkKompot(p.decls, workers, memory, p.allPlaced, always, say, 1, {}, {}, t.ids)
+    match Kompot.end()
+        Result.Err(e) -> Verdict(code = pinsBroken(e), held = Option.Some(c))
+        Result.Ok(_) -> written(kompotFailed(c.run), k, path, workers, memory, p, c, verdict(c.run))
+
+fn pinsBroken(e: String) -> Int
+    ? "The executable or the Susz file changed during the run (Kompot rule 1): no Kompot file and no result, a decline asking for a full check."
+    ! [Console.error, Console.print]
+    Console.error("kompot: no Kompot file written: {e}")
+    declined("kompot: {e}; run a full check")
+
+fn written(failed: Bool, k: Kom, path: String, workers: Int, memory: Memory, p: Parsed, c: Check.Decl.Checking, code: Int) -> Verdict
+    ? "The Kompot file written when the check did not fail for Kompot's sake; the verdict as the check gave it. The traces are taken out of what the verdict holds to the end before the file is written (TracesPackedWhenAccepted in Check.State)."
+    ! [Console.error, Kompot.brew]
+    match failed
+        true -> brewFailed(c, code)
+        false -> brewedFrom(k, path, workers, memory, p, tracesOf(c.held, {}), runOk(c.run), earliestOf(c.held, Option.None, -1), Check.Decl.Checking.update(c, held = untraced(c.held, [])), code)
+
+fn brewFailed(c: Check.Decl.Checking, code: Int) -> Verdict
+    ? "No Kompot file: the check failed for Kompot's sake."
+    ! [Console.error]
+    brewSaid(Result.Err("the check failed for Kompot's sake"))
+    Verdict(code = code, held = Option.Some(c))
+
+fn brewedFrom(k: Kom, path: String, workers: Int, memory: Memory, p: Parsed, ts: Map<Int, KTrace>, ok: Bool, early: Tuple<Option<Fail>, Int>, c: Check.Decl.Checking, code: Int) -> Verdict
+    ? "The Kompot file written from the traces by position; the verdict holds the check without them."
+    ! [Console.error, Kompot.brew]
+    brewSaid(brewOut(k, path, workers, memory, p, rechecksSaid(p.decls, ok, failedAt(outcomesOf(p.decls, ts, ok, 0, Brewing(outcomes = [], flags = [], reads = [], swallowed = 0)), early))))
+    Verdict(code = code, held = Option.Some(c))
+
+fn untraced(cs: List<Check.Decl.Checked>, acc: List<Check.Decl.Checked>) -> List<Check.Decl.Checked>
+    ? "The workers' answers without their traces."
+    match cs
+        [] -> List.reverse(acc)
+        [x, ..rest] -> untraced(rest, List.prepend(Check.Decl.Checked.update(x, traces = []), acc))
+
+verify untraced
+    untraced([], []) => []
+
+fn brewOut(k: Kom, path: String, workers: Int, memory: Memory, p: Parsed, b: Brewing) -> Result<String, String>
+    ? "The Kompot file written, or why not: a read of a constant the file does not number."
+    ! [Kompot.brew]
+    match List.contains(b.flags, -1)
+        true -> Result.Err("a declaration read a constant the file does not number")
+        false -> Kompot.brew(k.brew, path, pestkaVersion(), settingsOf(memory), workers, constCounts(p.decls, []), b.outcomes, b.flags, b.reads)
+
+fn brewSaid(r: Result<String, String>) -> Unit
+    ? "What writing the Kompot file gave, on standard error."
+    ! [Console.error]
+    match r
+        Result.Ok(m) -> Console.error(m)
+        Result.Err(e) -> Console.error("kompot: no Kompot file written: {e}")
+
+fn kompotFailed(r: Result<Run, Fail>) -> Bool
+    ? "Whether the check failed for Kompot's sake: a fired trap, a reach found otherwise than stored, a sampled declaration not accepted (DeclarationsAlone in Check.Decl)."
+    match r
+        Result.Err(Fail.Decline(m)) -> String.startsWith(m, "kompot: ")
+        _ -> match r
+            Result.Err(Fail.Reject(m)) -> String.contains(m, ": kompot: ")
+            Result.Err(Fail.Decline(m)) -> String.contains(m, ": kompot: ")
+            _ -> false
+
+verify kompotFailed
+    kompotFailed(Result.Err(Fail.Decline("kompot: x"))) => true
+    kompotFailed(Result.Err(Fail.Decline("x"))) => false
+
+fn runOk(r: Result<Run, Fail>) -> Bool
+    ? "Every declaration accepted: no failure and no block admitted unchecked."
+    match r
+        Result.Ok(run) -> run.trusted == 0
+        Result.Err(_) -> false
+
+verify runOk
+    runOk(Result.Err(Fail.Decline("x"))) => false
+
+fn tracesOf(cs: List<Check.Decl.Checked>, acc: Map<Int, KTrace>) -> Map<Int, KTrace>
+    ? "Every accepted declaration's trace by its position; of a declaration checked twice, either."
+    match cs
+        [] -> acc
+        [c, ..rest] -> tracesOf(rest, tracesInto(c.traces, acc))
+
+verify tracesOf
+    Map.len(tracesOf([], {})) => 0
+
+fn tracesInto(ts: List<KTrace>, acc: Map<Int, KTrace>) -> Map<Int, KTrace>
+    ? "Traces added by position."
+    match ts
+        [] -> acc
+        [t, ..rest] -> tracesInto(rest, Map.set(acc, t.pos, t))
+
+verify tracesInto
+    Map.len(tracesInto([], {})) => 0
+
+record Brewing
+    outcomes: List<Int>
+    flags: List<Int>
+    reads: List<String>
+    swallowed: Int
+
+fn outcomesOf(ds: List<Decl>, ts: Map<Int, KTrace>, ok: Bool, i: Int, b: Brewing) -> Brewing
+    ? "Each declaration's outcome, flags and packed reads: accepted with its trace when its check left one; an inductive block or a quotient accepted with the run and marked to be checked again (recheck, flag 2); anything else not checked (0). Flags -1 mark a read of a constant the file does not number (flag 1024 on the trace, TracesPackedWhenAccepted in Check.State)."
+    match ds
+        [] -> Brewing.update(b, outcomes = List.reverse(b.outcomes), flags = List.reverse(b.flags), reads = List.reverse(b.reads))
+        [d, ..rest] -> outcomesOf(rest, ts, ok, i + 1, oneOutcome(d, Map.get(ts, i), ok, b))
+
+verify outcomesOf
+    outcomesOf([], {}, true, 0, Brewing(outcomes = [], flags = [], reads = [], swallowed = 0)).outcomes => []
+
+fn oneOutcome(d: Decl, tr: Option<KTrace>, ok: Bool, b: Brewing) -> Brewing
+    ? "One declaration's entry (outcomesOf); a trace marked recheck counted as swallowed."
+    match tr
+        Option.Some(x) -> traced(Brewing.update(b, swallowed = b.swallowed + Bits.shiftRight(Bits.and(x.flags, 2), 1)), x)
+        Option.None -> match Bool.and(ok, checkedWhenAdmitted(d))
+            true -> brewing(b, 1, 2, Option.Some(""))
+            false -> brewing(b, 0, 0, Option.Some(""))
+
+verify oneOutcome
+    oneOutcome(Check.Decl.axiomNamed("a", true), Option.None, true, Brewing(outcomes = [], flags = [], reads = [], swallowed = 0)).flags => [0]
+
+fn traced(b: Brewing, x: KTrace) -> Brewing
+    ? "An accepted declaration's entry from its trace."
+    match Bits.and(x.flags, 1024) != 0
+        true -> brewing(b, 1, Bits.and(x.flags, 2), Option.None)
+        false -> brewing(b, 1, Bits.and(x.flags, 2), Option.Some(x.reads))
+
+verify traced
+    traced(Brewing(outcomes = [], flags = [], reads = [], swallowed = 0), KTrace(pos = 0, flags = 2, reads = "ab")).reads => ["ab"]
+    traced(Brewing(outcomes = [], flags = [], reads = [], swallowed = 0), KTrace(pos = 0, flags = 1024, reads = "ab")).flags => [0, -1]
+
+fn brewing(b: Brewing, o: Int, f: Int, rs: Option<String>) -> Brewing
+    ? "One entry more; reads it could not number flag -1."
+    match rs
+        Option.Some(xs) -> Brewing.update(b, outcomes = List.prepend(o, b.outcomes), flags = List.prepend(f, b.flags), reads = List.prepend(xs, b.reads))
+        Option.None -> brewing(Brewing.update(b, flags = List.prepend(-1, b.flags)), o, f, Option.Some(""))
+
+verify brewing
+    brewing(Brewing(outcomes = [], flags = [], reads = [], swallowed = 0), 1, 0, Option.None).flags => [0, -1]
+
+fn checkedWhenAdmitted(d: Decl) -> Bool
+    ? "An inductive block or a quotient Pestka checks when it builds the environment, not unsafe."
+    match d
+        Decl.Quot(_, _) -> true
+        Decl.Induct(_, _, _) -> Check.Decl.placesOf(d) != []
+        _ -> false
+
+verify checkedWhenAdmitted
+    checkedWhenAdmitted(Decl.Induct([], [], [])) => false
+
+fn drunk(p: Parsed, path: String, workers: Int, memory: Memory, always: Bool, say: Bool, k: Kom, t: Consts, r: Result<List<List<Int>>, String>) -> Verdict
+    ? "The file checked with a carried Kompot file: the carried declarations skipped but the sample, checked with its trap; or a decline when the file cannot be used (Kompot 7.2)."
+    ! [Console.error, Console.print, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.carriedFrom, Kompot.end]
+    match r
+        Result.Err(e) -> Verdict(code = declined("kompot: {e}"), held = Option.None)
+        Result.Ok(ls) -> match ls
+            [] -> Verdict(code = declined("kompot: an empty answer"), held = Option.None)
+            [outcomes, ..reads] -> drunkWith(p, workers, memory, always, say, k, skipOf(outcomes, 0, {}), trapsOf(outcomes, reads, t, 0, {}))
+
+fn drunkWith(p: Parsed, workers: Int, memory: Memory, always: Bool, say: Bool, k: Kom, skip: Map<Int, Bool>, traps: Map<Int, List<Tuple<Name, Int>>>) -> Verdict
+    ? "The check with the carried declarations skipped and the sample trapped; accepted (N checked, M carried from <hash>), never a bare accepted; a decline when the files pinned changed (Kompot rule 1)."
+    ! [Console.error, Console.print, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.carriedFrom, Kompot.end]
+    c = Check.Queue.checkKompot(p.decls, workers, memory, p.allPlaced, always, say, 2, skip, traps, {})
+    match Kompot.end()
+        Result.Err(e) -> Verdict(code = pinsBroken(e), held = Option.Some(c))
+        Result.Ok(_) -> Verdict(code = drinkVerdict(c.run, Map.len(skip), Result.withDefault(Kompot.carriedFrom(k.drink), "?")), held = Option.Some(c))
+
+fn drinkVerdict(r: Result<Run, Fail>, carried: Int, from: String) -> Int
+    ? "The verdict of a check with a carried file: accepted with how many were checked and carried; a failure as a plain run says it, one for Kompot's sake asking for a full check."
+    ! [Console.print]
+    match r
+        Result.Ok(run) -> match run.trusted == 0
+            false -> declined("{run.trusted} nested inductive blocks are not checked yet")
+            true -> printed("accepted ({run.checked} checked, {carried} carried from {from})", 0)
+        Result.Err(_) -> verdict(r)
+
+fn skipOf(os: List<Int>, i: Int, acc: Map<Int, Bool>) -> Map<Int, Bool>
+    ? "The positions of the carried declarations outside the sample (outcome 5)."
+    match os
+        [] -> acc
+        [o, ..rest] -> match o == 5
+            true -> skipOf(rest, i + 1, Map.set(acc, i, true))
+            false -> skipOf(rest, i + 1, acc)
+
+verify skipOf
+    skipOf([5, 6, 7, 5], 0, {}) => {0 => true, 3 => true}
+
+fn trapsOf(os: List<Int>, reads: List<List<Int>>, t: Consts, i: Int, acc: Map<Int, List<Tuple<Name, Int>>>) -> Map<Int, List<Tuple<Name, Int>>>
+    ? "Each sampled declaration's trap (outcome 7): every constant of a declaration one of its carried reads names made visible, and the value or hints of the constant read opened (Kompot 8.2)."
+    match os
+        [] -> acc
+        [o, ..rest] -> match reads
+            [] -> acc
+            [rs, ..more] -> match o == 7
+                true -> trapsOf(rest, more, t, i + 1, Map.set(acc, i, trapOf(rs, t, [])))
+                false -> trapsOf(rest, more, t, i + 1, acc)
+
+verify trapsOf
+    Map.len(trapsOf([7], [[]], constTable([], 0, 0, {}, [], [], []), 0, {})) => 1
+
+fn trapOf(rs: List<Int>, t: Consts, acc: List<Tuple<Name, Int>>) -> List<Tuple<Name, Int>>
+    ? "One trap: for each read entry, its declaration's constants seen and its part opened."
+    match rs
+        [] -> acc
+        [e, ..rest] -> trapOf(rest, t, trapEntry(Int.div(e, 4), Int.mod(e, 4), t, acc))
+
+verify trapOf
+    trapOf([], constTable([], 0, 0, {}, [], [], []), []) => []
+
+fn trapEntry(id: Int, part: Int, t: Consts, acc: List<Tuple<Name, Int>>) -> List<Tuple<Name, Int>>
+    ? "A read entry's constant's declaration made visible, its part opened."
+    match Vector.get(t.names, id)
+        Option.None -> acc
+        Option.Some(n) -> List.prepend((n, Int.min(part, 2)), seenAll(Option.withDefault(Vector.get(t.byDecl, Option.withDefault(Vector.get(t.declOf, id), -1)), []), acc))
+
+verify trapEntry
+    trapEntry(0, 1, constTable([], 0, 0, {}, [], [], []), []) => []
+
+fn seenAll(ns: List<Name>, acc: List<Tuple<Name, Int>>) -> List<Tuple<Name, Int>>
+    ? "Names made visible, nothing opened."
+    match ns
+        [] -> acc
+        [n, ..rest] -> seenAll(rest, List.prepend((n, 0), acc))
+
+verify seenAll
+    seenAll([], []) => []
+
+
+
+fn earliestOf(cs: List<Check.Decl.Checked>, best: Option<Fail>, at: Int) -> Tuple<Option<Fail>, Int>
+    ? "The earliest failure in the file among what the building and the workers found, with its position."
+    match cs
+        [] -> (best, at)
+        [c, ..rest] -> match c.failure
+            Option.None -> earliestOf(rest, best, at)
+            Option.Some(_) -> match Bool.or(best == Option.None, c.at < at)
+                true -> earliestOf(rest, c.failure, c.at)
+                false -> earliestOf(rest, best, at)
+
+verify earliestOf
+    earliestOf([], Option.None, -1) == (Option.None, -1) => true
+
+fn failedAt(b: Brewing, f: Tuple<Option<Fail>, Int>) -> Brewing
+    ? "The declaration that failed the check written as rejected (2) or declined (3), with an empty trace; the others as they are."
+    match f
+        (fo, at) -> match fo
+            Option.None -> b
+            Option.Some(e) -> Brewing.update(b, outcomes = setAt(b.outcomes, at, failCode(e), 0, []), flags = setAt(b.flags, at, 0, 0, []), reads = readsCleared(b.reads, at, 0, []))
+
+verify failedAt
+    failedAt(Brewing(outcomes = [1, 1], flags = [0, 0], reads = ["5", "9"], swallowed = 0), (Option.Some(Fail.Reject("x")), 1)).outcomes => [1, 2]
+    failedAt(Brewing(outcomes = [1, 1], flags = [0, 0], reads = ["5", "9"], swallowed = 0), (Option.Some(Fail.Decline("x")), 0)).reads => ["", "9"]
+
+fn failCode(e: Fail) -> Int
+    ? "Kompot's outcome of a failure: 2 rejected, 3 declined."
+    match e
+        Fail.Reject(_) -> 2
+        _ -> 3
+
+verify failCode
+    failCode(Fail.Reject("x")) => 2
+    failCode(Fail.Decline("x")) => 3
+
+fn setAt(xs: List<Int>, i: Int, v: Int, k: Int, acc: List<Int>) -> List<Int>
+    ? "xs with v at position i."
+    match xs
+        [] -> List.reverse(acc)
+        [x, ..rest] -> match k == i
+            true -> setAt(rest, i, v, k + 1, List.prepend(v, acc))
+            false -> setAt(rest, i, v, k + 1, List.prepend(x, acc))
+
+verify setAt
+    setAt([1, 2, 3], 1, 9, 0, []) => [1, 9, 3]
+
+fn readsCleared(xs: List<String>, i: Int, k: Int, acc: List<String>) -> List<String>
+    ? "xs with the reads at position i emptied."
+    match xs
+        [] -> List.reverse(acc)
+        [x, ..rest] -> match k == i
+            true -> readsCleared(rest, i, k + 1, List.prepend("", acc))
+            false -> readsCleared(rest, i, k + 1, List.prepend(x, acc))
+
+verify readsCleared
+    readsCleared(["1", "2"], 0, 0, []) => ["", "2"]
+
+fn rechecksSaid(ds: List<Decl>, ok: Bool, b: Brewing) -> Brewing
+    ? "How many declarations are marked to be checked again, on standard error: those whose check swallowed a failure without its state (ReadsOnTheChecker in Check.State), and the inductive blocks and quotients."
+    ! [Console.error]
+    Console.error("kompot: to check again: {b.swallowed} after a failure without its state, {admittedCount(ds, ok, 0)} inductive blocks and quotients")
+    b
+
+fn admittedCount(ds: List<Decl>, ok: Bool, acc: Int) -> Int
+    ? "Inductive blocks and quotients checked when admitted, when the run accepted."
+    match ds
+        [] -> acc
+        [d, ..rest] -> match Bool.and(ok, checkedWhenAdmitted(d))
+            true -> admittedCount(rest, ok, acc + 1)
+            false -> admittedCount(rest, ok, acc)
+
+verify admittedCount
+    admittedCount([], true, 0) => 0
