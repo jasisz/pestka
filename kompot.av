@@ -1,0 +1,42 @@
+module Kompot
+    kind = capability
+    semantics = effectful
+    intent =
+        "Kompot files (Kompot 0, in the susz repository: docs/kompot.md)"
+        "beside the Susz file Pestka checks. --brew writes one with what each"
+        "declaration's check read; --drink reads one that susz kompot carry"
+        "wrote for this Susz file and says which declarations were carried and"
+        "which of them a sample checks with the trap. The host binding"
+        "(kompot-host, aver.toml) hashes the Susz file and the executable,"
+        "draws the sample and writes and reads the files with the susz crate."
+        "begin pins the executable and the Susz file before anything is read"
+        "(Kompot rule 1) and gives the path Pestka reads the file by from"
+        "then on, the pinned file itself; end verifies the pins after the"
+        "check: brew and drink use the pinned hashes. A plain run never"
+        "reaches it."
+    exposes [begin, end, brew, drink, carriedFrom]
+
+operation begin(susz: String) -> Result<String, String>
+    ? "Pins the executable and the Susz file susz (identity, times, SHA-256), before Pestka reads it: what brew and drink bind to. Gives the path that reads the pinned file itself (its open descriptor, /dev/fd/N or /proc/self/fd/N), held open to the end of the process: Pestka reads that path for the whole run, the signature included, never susz again, and names it to brew and drink. Why not when they cannot be pinned, or the file is not Susz."
+    oracle = generativeOutput
+    replay = recorded
+
+operation end() -> Result<String, String>
+    ? "Verifies the pins begin took: the executable and the Susz file are still the ones pinned, with the same bytes; why not when they are not. brew writes only after it said they are."
+    oracle = generativeOutput
+    replay = recorded
+
+operation brew(out: String, susz: String, version: String, settings: String, workers: Int, consts: List<Int>, outcomes: List<Int>, flags: List<Int>, reads: List<String>) -> Result<String, String>
+    ? "Writes the Kompot file out bound to the pinned Susz file susz, after end said the pins hold: one outcome, trace flags and read entries (const << 2 | part, five 7-bit digits each, least significant first, as the characters of a string) per declaration, implicit built-ins set; consts, each declaration's number of constants as Pestka numbers them, must be the Susz file's; a line saying what was written, or why it was not."
+    oracle = generativeOutput
+    replay = recorded
+
+operation drink(kompot: String, susz: String, version: String, settings: String, consts: List<Int>, sample: Int, seed: Int) -> Result<List<List<Int>>, String>
+    ? "The carried Kompot file read when it is bound to the pinned susz and was written by this build (the pinned executable) with these settings, and consts, each declaration's number of constants, are the Susz file's: first each declaration's outcome, 7 for a carried one in the sample (sample declarations, -1 for 1% and at least 20; seed -1 for one from the clock, printed), then each sampled declaration's carried read entries, its closure (by trace or by static key) materialized."
+    oracle = generativeOutput
+    replay = recorded
+
+operation carriedFrom(kompot: String) -> Result<String, String>
+    ? "The SHA-256 of the Susz file a carried Kompot file was carried from, in hex."
+    oracle = generativeOutput
+    replay = recorded

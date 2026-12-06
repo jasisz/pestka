@@ -1,0 +1,12 @@
+[package]
+name = "kompot-host"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Pestka's host binding for the Kompot capability: Kompot files written and read with the susz crate"
+
+[dependencies]
+aver-rt = "=0.4.23"
+# Kompot is on susz's branch kompot (not on crates.io yet): a git dependency
+# on its commit until susz is released with it.
+susz = { git = "https://github.com/jasisz/susz", rev = "bb8a40051be1827a34ad839829762f887811c372", features = ["mmap"] }

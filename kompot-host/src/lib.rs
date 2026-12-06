@@ -1,0 +1,444 @@
+//! The host side of Pestka's Kompot capability (kompot.av): Kompot files
+//! (Kompot 0 draft 9, susz docs/kompot.md) written with `--brew` and read
+//! with `--drink`, with the susz crate. Nothing here takes part in a
+//! verdict: it pins and hashes, samples and moves lists between Pestka and
+//! the file.
+//!
+//! Kompot rule 1: `begin` pins the executable and the Susz file (identity,
+//! times, SHA-256) before Pestka reads anything, and gives back the path
+//! Pestka reads the file by for the whole run: the pinned descriptor
+//! itself (`/dev/fd/N`, `/proc/self/fd/N` on Linux), held open to the end
+//! of the process, so what Pestka checks is the file pinned whatever
+//! happens to the path it was given; `brew` and `drink` bind to the pinned
+//! hashes and counts, never to the path read again; `end` verifies the
+//! pins after the check, and `brew` writes only after `end` said they
+//! hold.
+
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use aver_rt::provider::{
+    CapabilityProvider, ProviderBinding, ProviderContext, ProviderFault, ProviderValue,
+};
+use aver_rt::AverInt;
+use susz::kompot::{self, Binding, Kompot, Outcome, Producer, Trace};
+
+/// `aver capabilities main.av` prints it; it changes whenever kompot.av's
+/// operations do.
+pub const KOMPOT_CONTRACT_HASH: &str =
+    "sha256:92b3d7b0f50dded024ac043c71fedd964e32b971a47e10b2f4b859f4ef9b27ae";
+
+const OPERATIONS: [&str; 5] = ["Kompot.begin", "Kompot.end", "Kompot.brew", "Kompot.drink", "Kompot.carriedFrom"];
+
+/// What `begin` pinned: the executable, the Susz file, its counts and
+/// each declaration's number of constants (read from the pinned file), and
+/// whether `end` verified the pins.
+struct Pins {
+    exe: kompot::Pin,
+    susz: kompot::Pin,
+    /// The path that reads the pinned Susz file itself (`Pin::fd_path`):
+    /// what Pestka reads, and names to `brew` and `drink`.
+    read: String,
+    side: kompot::SuszSide,
+    verified: bool,
+}
+
+static PINS: Mutex<Option<Pins>> = Mutex::new(None);
+
+/// Pins the executable and the Susz file at `path`; the path that reads
+/// the pinned file itself, which Pestka reads for the whole run (the
+/// signature sniff included), never `path` again.
+fn begin(path: &str) -> Result<String, String> {
+    let exe = kompot::pin_executable().map_err(|e| format!("cannot pin the executable: {e}"))?;
+    let susz = kompot::Pin::open(path).map_err(|e| format!("cannot pin {path}: {e}"))?;
+    let read = susz.fd_path().map_err(|e| format!("cannot read the pinned {path}: {e}"))?;
+    // SAFETY: the file is only read; a change to it shows in `end`.
+    let m = unsafe { susz.map() }.map_err(|e| format!("cannot read {path}: {e}"))?;
+    if !m.starts_with(b"SUSZ") && !m.ends_with(b"ZSUS") {
+        return Err("--brew and --drink need a Susz file: a Kompot file is bound to one".into());
+    }
+    let side = kompot::susz_side(&m[..], false).map_err(|e| format!("{path}: {e:?}"))?;
+    drop(m);
+    let mut g = PINS.lock().unwrap();
+    if g.is_some() {
+        return Err("pinned already (Kompot.begin twice)".into());
+    }
+    *g = Some(Pins { exe, susz, read: read.clone(), side, verified: false });
+    Ok(read)
+}
+
+fn end() -> Result<String, String> {
+    let mut g = PINS.lock().unwrap();
+    let p = g.as_mut().ok_or("nothing was pinned (Kompot.begin)")?;
+    p.verified = false;
+    p.exe.verify()?;
+    p.susz.verify()?;
+    p.verified = true;
+    Ok(String::new())
+}
+
+/// The pins `begin` took, for the Susz file `susz` (the path `begin` gave
+/// back, which Pestka read); `verified`: only once `end` said they hold.
+fn pinned<T>(susz: &str, verified: bool, f: impl FnOnce(&Pins) -> Result<T, String>) -> Result<T, String> {
+    let g = PINS.lock().unwrap();
+    let p = g.as_ref().ok_or("nothing was pinned (Kompot.begin)")?;
+    if p.read != susz {
+        return Err(format!("{susz} is not the file pinned"));
+    }
+    if verified && !p.verified {
+        return Err("the pins were not verified after the check (Kompot.end)".into());
+    }
+    f(p)
+}
+
+/// Each declaration's number of constants as Pestka numbers them, against
+/// the Susz file's: a read entry names a constant by that numbering.
+fn same_numbering(consts: &[u64], side: &kompot::SuszSide) -> Result<(), String> {
+    if consts.len() != side.decl_consts.len() {
+        return Err(format!("{} declarations numbered, the Susz file has {}", consts.len(), side.decl_consts.len()));
+    }
+    if let Some(d) = (0..consts.len()).find(|&d| consts[d] != u64::from(side.decl_consts[d])) {
+        return Err(format!(
+            "declaration {d}: {} constants numbered, the Susz file declares {}",
+            consts[d], side.decl_consts[d]
+        ));
+    }
+    Ok(())
+}
+
+/// The binding aver.toml names.
+pub fn binding() -> ProviderBinding {
+    ProviderBinding::new("Kompot", KOMPOT_CONTRACT_HASH, OPERATIONS, Arc::new(KompotHost))
+}
+
+struct KompotHost;
+
+fn int(n: u64) -> ProviderValue {
+    ProviderValue::Int(AverInt::from(n.min(i64::MAX as u64) as i64))
+}
+
+fn ok(v: ProviderValue) -> ProviderValue {
+    ProviderValue::ResultOk(Box::new(v))
+}
+
+fn err(m: String) -> ProviderValue {
+    ProviderValue::ResultErr(Box::new(ProviderValue::String(m)))
+}
+
+fn bad(context: &ProviderContext) -> ProviderFault {
+    ProviderFault::new("bad_call", context.operation.clone())
+}
+
+fn as_str<'a>(v: &'a ProviderValue, context: &ProviderContext) -> Result<&'a str, ProviderFault> {
+    match v {
+        ProviderValue::String(s) => Ok(s),
+        _ => Err(bad(context)),
+    }
+}
+
+fn as_i64(v: &ProviderValue, context: &ProviderContext) -> Result<i64, ProviderFault> {
+    match v {
+        ProviderValue::Int(n) => n.to_i64().ok_or_else(|| bad(context)),
+        _ => Err(bad(context)),
+    }
+}
+
+fn ints(v: &ProviderValue, context: &ProviderContext) -> Result<Vec<u64>, ProviderFault> {
+    match v {
+        ProviderValue::List(xs) | ProviderValue::Vector(xs) => xs
+            .iter()
+            .map(|x| as_i64(x, context).and_then(|n| u64::try_from(n).map_err(|_| bad(context))))
+            .collect(),
+        _ => Err(bad(context)),
+    }
+}
+
+/// Each declaration's read entries as Pestka packs them: five 7-bit
+/// digits an entry, least significant first, the characters of a string
+/// (TracesPackedWhenAccepted in Check.State).
+fn packed_lists(v: &ProviderValue, context: &ProviderContext) -> Result<Vec<Vec<u64>>, ProviderFault> {
+    match v {
+        ProviderValue::List(xs) | ProviderValue::Vector(xs) => {
+            xs.iter().map(|x| unpacked(as_str(x, context)?).ok_or_else(|| bad(context))).collect()
+        }
+        _ => Err(bad(context)),
+    }
+}
+
+/// None when the string is not whole entries of five 7-bit digits (an
+/// entry below 2^35).
+fn unpacked(s: &str) -> Option<Vec<u64>> {
+    let b = s.as_bytes();
+    if b.len() % 5 != 0 {
+        return None;
+    }
+    b.chunks_exact(5)
+        .map(|d| {
+            if d.iter().any(|&x| x >= 128) {
+                return None;
+            }
+            Some(d.iter().rev().fold(0u64, |n, &x| (n << 7) | u64::from(x)))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unpacked;
+
+    #[test]
+    fn digits_unpacked() {
+        // Pestka's entryDigits: 257 -> [1, 2, 0, 0, 0]; 2^32 - 1 -> [127, 127, 127, 127, 15];
+        // 2^35 - 1 -> [127; 5]
+        assert_eq!(unpacked("\u{1}\u{2}\0\0\0\u{7f}\u{7f}\u{7f}\u{7f}\u{f}"), Some(vec![257, 4294967295]));
+        assert_eq!(unpacked("\0\0\0\0\u{10}\u{7f}\u{7f}\u{7f}\u{7f}\u{7f}"), Some(vec![1 << 32, (1 << 35) - 1]));
+        assert_eq!(unpacked(""), Some(vec![]));
+        assert_eq!(unpacked("\u{1}"), None);
+        assert_eq!(unpacked("\0\0\0\u{80}"), None);
+    }
+}
+
+fn int_list(xs: impl IntoIterator<Item = u64>) -> ProviderValue {
+    ProviderValue::List(xs.into_iter().map(int).collect())
+}
+
+/// The PRODUCER builtins: section 3.1's list, which Pestka's lookups by
+/// name lie within; with implicit built-ins every trace reads all of them.
+fn builtins() -> Vec<kompot::Name> {
+    kompot::IMPLICIT_BUILTINS.iter().map(|p| kompot::name(p)).collect()
+}
+
+/// `build`: the SHA-256 of the executable pinned by `begin`.
+fn producer(version: &str, settings: &str, workers: u64, build: kompot::Hash) -> Result<Producer, String> {
+    Ok(Producer {
+        kernel: "pestka".into(),
+        version: version.into(),
+        build,
+        settings: settings.as_bytes().to_vec(),
+        workers,
+        implicit_builtins: true,
+        builtins: builtins(),
+    })
+}
+
+struct Brew {
+    out: String,
+    susz: String,
+    version: String,
+    settings: String,
+    workers: u64,
+    consts: Vec<u64>,
+    outcomes: Vec<u64>,
+    flags: Vec<u64>,
+    reads: Vec<Vec<u64>>,
+}
+
+fn brew(b: Brew) -> Result<String, String> {
+    let t = Instant::now();
+    let (side, susz_sha256, build) = pinned(&b.susz, true, |p| Ok((p.side.clone(), p.susz.sha256, p.exe.sha256)))?;
+    same_numbering(&b.consts, &side)?;
+    let n = b.outcomes.len();
+    if n != side.counts.decls as usize || b.flags.len() != n || b.reads.len() != n {
+        return Err(format!("{n} declarations checked, the Susz file has {}", side.counts.decls));
+    }
+    let mut outcomes = Vec::with_capacity(n);
+    let mut traces = Vec::with_capacity(n);
+    for (i, mut reads) in b.reads.into_iter().enumerate() {
+        let o = Outcome::from_byte(b.outcomes[i] as u8)
+            .filter(|o| !matches!(o, Outcome::Carried | Outcome::ToCheck))
+            .ok_or_else(|| format!("declaration {i}: outcome {} cannot be brewed", b.outcomes[i]))?;
+        for &r in &reads {
+            if r & 3 == 3 || (r >> 2) >= u64::from(side.counts.consts) {
+                return Err(format!("declaration {i}: read entry {r} names no part of a constant of the file"));
+            }
+        }
+        reads.sort_unstable();
+        reads.dedup();
+        outcomes.push(o);
+        traces.push(Trace { uncarryable: false, recheck: b.flags[i] & 2 != 0, untraced: false, reads, absent: Vec::new() });
+    }
+    let k = Kompot {
+        binding: Binding { susz_sha256, carried_from: [0; 32] },
+        producer: producer(&b.version, &b.settings, b.workers, build)?,
+        counts: side.counts,
+        outcomes,
+        traces,
+    };
+    let bytes = k.to_bytes();
+    std::fs::write(&b.out, &bytes).map_err(|e| format!("cannot write {}: {e}", b.out))?;
+    let recheck = k.traces.iter().filter(|t| t.recheck).count();
+    let reads: usize = k.traces.iter().map(|t| t.reads.len()).sum();
+    Ok(format!(
+        "kompot: {}: {} bytes, {} declarations, {} read entries, {} to check again, written in {:.3} s",
+        b.out,
+        bytes.len(),
+        n,
+        reads,
+        recheck,
+        t.elapsed().as_secs_f64()
+    ))
+}
+
+/// The Kompot file at `path`, bound to the pinned Susz file; the
+/// pinned executable's hash. Only the reads of the declarations `keep`
+/// picks from the outcomes are kept (`Kompot::read_keeping`).
+fn read_bound(
+    path: &str,
+    susz: &str,
+    consts: &[u64],
+    keep: &mut dyn FnMut(&[Outcome]) -> Vec<bool>,
+) -> Result<(Kompot, kompot::Hash), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+    let k = Kompot::read_keeping(&bytes, keep).map_err(|e| format!("{path}: {e:?}"))?;
+    let build = pinned(susz, false, |p| {
+        same_numbering(consts, &p.side)?;
+        k.check_counts(&p.side.counts).map_err(|e| format!("{path}: {}", e.message))?;
+        k.check_sha256(&p.susz.sha256).map_err(|e| format!("{path}: {}", e.message))?;
+        Ok(p.exe.sha256)
+    })?;
+    Ok((k, build))
+}
+
+/// The sample of a carried file: `sample` carried declarations (-1: 1 %
+/// and at least 20) by a partial Fisher-Yates over the carried ones
+/// (xorshift from `seed`), as Gruszka draws its sample; the declarations
+/// sampled, and how many.
+fn draw(outcomes: &[Outcome], sample: i64, seed: u64) -> (Vec<bool>, usize) {
+    let nd = outcomes.len();
+    let mut pool: Vec<usize> = (0..nd).filter(|&d| outcomes[d] == Outcome::Carried).collect();
+    let nc = pool.len();
+    let want = if sample >= 0 { sample as usize } else { (nc / 100).max(20) }.min(nc);
+    let mut x = seed.max(1);
+    let mut rnd = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    let mut sampled = vec![false; nd];
+    for i in 0..want {
+        let j = i + (rnd() % (nc - i) as u64) as usize;
+        pool.swap(i, j);
+        sampled[pool[i]] = true;
+    }
+    (sampled, want)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn drink(path: &str, susz: &str, version: &str, settings: &str, consts: &[u64], sample: i64, seed: i64) -> Result<Vec<Vec<u64>>, String> {
+    let seed: u64 = if seed >= 0 {
+        seed as u64
+    } else {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1
+    };
+    // only the sample's reads are kept: a file carried by the static key
+    // lists millions of closure reads (u52: 9.7 million), of which the
+    // trap needs the sample's
+    let (k, build) = read_bound(path, susz, consts, &mut |o| draw(o, sample, seed).0)?;
+    let own = producer(version, settings, 0, build)?;
+    let p = &k.producer;
+    let mut diff = Vec::new();
+    if p.kernel != own.kernel {
+        diff.push(format!("kernel {}", p.kernel));
+    }
+    if p.build != own.build {
+        diff.push("another build".to_string());
+    }
+    if p.settings != own.settings {
+        diff.push("other settings".to_string());
+    }
+    if p.implicit_builtins != own.implicit_builtins || p.builtins != own.builtins {
+        diff.push("other built-ins".to_string());
+    }
+    if !diff.is_empty() {
+        return Err(format!("{path}: written by another build or with other settings ({})", diff.join(", ")));
+    }
+    if k.binding.carried_from == [0; 32] {
+        return Err(format!("{path}: not written by susz kompot carry"));
+    }
+    let nd = k.outcomes.len();
+    let carried: Vec<bool> = k.outcomes.iter().map(|&o| o == Outcome::Carried).collect();
+    let nc = carried.iter().filter(|&&c| c).count();
+    let (sampled, want) = draw(&k.outcomes, sample, seed);
+    // every sampled declaration is checked with the trap (7): one carried
+    // by its trace with its trace, one carried by its static key with the
+    // Merkle closure carry listed for it
+    let by_key = (0..nd).filter(|&d| sampled[d] && k.traces[d].untraced).count();
+    eprintln!(
+        "kompot: {path}: {nc} of {nd} declarations carried from {} ({} by the static key alone); a sample of {want} checked with the trap, {by_key} of them carried by the static key (seed {seed})",
+        susz::digest::hex(&k.binding.carried_from),
+        (0..nd).filter(|&d| carried[d] && k.traces[d].untraced).count(),
+    );
+    let mut out = Vec::with_capacity(nd + 1);
+    out.push((0..nd).map(|d| if sampled[d] { 7 } else { k.outcomes[d] as u64 }).collect());
+    for d in 0..nd {
+        out.push(if sampled[d] { k.traces[d].reads.clone() } else { Vec::new() });
+    }
+    Ok(out)
+}
+
+fn carried_from(path: &str) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+    let k = Kompot::read(&bytes).map_err(|e| format!("{path}: {e:?}"))?;
+    Ok(susz::digest::hex(&k.binding.carried_from))
+}
+
+impl CapabilityProvider for KompotHost {
+    fn identity(&self) -> &str {
+        "pestka.kompot-host@0.3"
+    }
+
+    fn fingerprint(&self) -> &str {
+        "kompot-host-0.3"
+    }
+
+    fn invoke(&self, context: &ProviderContext, args: &[ProviderValue]) -> Result<ProviderValue, ProviderFault> {
+        match (context.operation.as_str(), args) {
+            ("Kompot.begin", [susz]) => Ok(match begin(as_str(susz, context)?) {
+                Ok(m) => ok(ProviderValue::String(m)),
+                Err(m) => err(m),
+            }),
+            ("Kompot.end", []) => Ok(match end() {
+                Ok(m) => ok(ProviderValue::String(m)),
+                Err(m) => err(m),
+            }),
+            ("Kompot.brew", [out, susz, version, settings, workers, consts, outcomes, flags, reads]) => {
+                let b = Brew {
+                    out: as_str(out, context)?.to_string(),
+                    susz: as_str(susz, context)?.to_string(),
+                    version: as_str(version, context)?.to_string(),
+                    settings: as_str(settings, context)?.to_string(),
+                    workers: as_i64(workers, context)?.max(0) as u64,
+                    consts: ints(consts, context)?,
+                    outcomes: ints(outcomes, context)?,
+                    flags: ints(flags, context)?,
+                    reads: packed_lists(reads, context)?,
+                };
+                Ok(match brew(b) {
+                    Ok(m) => ok(ProviderValue::String(m)),
+                    Err(m) => err(m),
+                })
+            }
+            ("Kompot.drink", [kompot, susz, version, settings, consts, sample, seed]) => {
+                let r = drink(
+                    as_str(kompot, context)?,
+                    as_str(susz, context)?,
+                    as_str(version, context)?,
+                    as_str(settings, context)?,
+                    &ints(consts, context)?,
+                    as_i64(sample, context)?,
+                    as_i64(seed, context)?,
+                );
+                Ok(match r {
+                    Ok(ls) => ok(ProviderValue::List(ls.into_iter().map(int_list).collect())),
+                    Err(m) => err(m),
+                })
+            }
+            ("Kompot.carriedFrom", [kompot]) => Ok(match carried_from(as_str(kompot, context)?) {
+                Ok(h) => ok(ProviderValue::String(h)),
+                Err(m) => err(m),
+            }),
+            _ => Err(bad(context)),
+        }
+    }
+}
