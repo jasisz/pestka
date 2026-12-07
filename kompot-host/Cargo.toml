@@ -7,7 +7,6 @@ description = "Pestka's host binding for the Kompot capability: Kompot files wri
 
 [dependencies]
 aver-rt = "=0.4.23"
-# Kompot is on susz's branch kompot (not on crates.io yet); this branch
-# needs susz exp/kernel-parts with `carry::Allow` (the trap's allow-lists
-# derived by the reader of the sample), from a local worktree beside this one.
-susz = { path = "../../susz-kernel-parts", features = ["mmap"] }
+# Kompot is in susz main, not on crates.io yet: a git dependency on its
+# commit until susz is released with it (the trap's allow-lists, susz::allow).
+susz = { git = "https://github.com/jasisz/susz", rev = "92eddc1b57c2d8223965df1b5ce85603687a91a9", features = ["mmap"] }
