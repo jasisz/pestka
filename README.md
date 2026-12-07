@@ -11,6 +11,7 @@
 <p align="center">
   <a href="#written-in-aver">Aver</a> ·
   <a href="#try-it">Try it</a> ·
+  <a href="#checking-again-with-kompot">Kompot</a> ·
   <a href="#what-it-checks">What it checks</a> ·
   <a href="#large-developments">Large developments</a> ·
   <a href="docs/architecture.md">Inside the kernel</a> ·
@@ -107,6 +108,45 @@ See [low-memory mode](docs/usage.md#low-memory-mode) for the tradeoff.
 
 Need an export first? See [producing input](docs/usage.md#producing-input).
 Lean and `lean4export` are needed to make the file, but not to check it.
+
+## Checking again with Kompot
+
+After a small change to a project, most declarations of the new export are
+the same as before. Kompot lets Pestka skip those: a first check writes
+what each declaration read, `susz kompot carry` (susz 0.6 or later) works
+out which declarations of the new export are unchanged, and the next check
+checks only the rest and a random sample of what carried.
+
+```sh
+.build/target/release/main --brew old.kompot old.susz      # full check; also writes old.kompot
+susz kompot carry old.susz old.kompot new.susz new.kompot  # what carries to new.susz
+.build/target/release/main --drink new.kompot new.susz     # checks what did not carry, and a sample
+```
+
+- `--brew K` checks the whole Susz file and writes the Kompot file K: each
+  declaration's outcome and which parts of other constants its check read.
+  Each declaration is checked on its own, without facts found by other
+  declarations, so it costs more than a plain run.
+- `--drink K` takes a file `susz kompot carry` wrote for this Susz file,
+  from a file the same Pestka build brewed in the same memory mode;
+  anything else is declined. Declarations that carried are not checked
+  again, except a random sample checked with a trap: a read outside what
+  the declaration read before ends the run, which then asks for a full
+  check. Inductive blocks and quotients are always checked again. The last
+  line says how much was skipped: `accepted (N checked, M carried from
+  <hash>)`.
+- `--kompot-sample N` sets the sample's size (default 1 % of the carried
+  declarations, at least 20; `0` checks none), `--kompot-seed S` its seed
+  (the seed used is printed). The sample is an audit, not a guarantee.
+
+Kompot needs a Susz file, not ndjson. The file and the executable are
+pinned when the run starts and checked again at the end; if either changed,
+nothing is written and the run declines. `--brew` and `--drink` cannot be
+used together yet, nor with `--only`, `--dealt` or `--ground`. A plain run,
+without these options, records nothing. More in
+[the usage notes](docs/usage.md#kompot) and in Kompot's specification,
+[docs/kompot.md](https://github.com/jasisz/susz/blob/main/docs/kompot.md)
+in susz. Benchmarks and Arena results are always without Kompot.
 
 ## What it checks
 

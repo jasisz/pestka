@@ -30,7 +30,26 @@ fn ran(args: List<String>) -> Held
     ! [Console.error, Console.print, Disk.appendBytes, Disk.readBytesAt, Disk.size, Disk.writeBytes, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.begin, Kompot.end]
     match args
         ["pack", ..rest] -> statusOnly(packArgs(withoutIndexFlag(rest, []), List.contains(rest, "--no-index") == false))
-        _ -> checked(args)
+        _ -> match Bool.or(List.contains(args, "--help"), List.contains(args, "-h"))
+            true -> statusOnly(help())
+            false -> checked(args)
+
+fn help() -> Int
+    ? "pestka --help: the usage and one line for each option; status 0."
+    ! [Console.print]
+    Console.print("usage: pestka [OPTIONS] FILE [WORKERS]")
+    Console.print("       pestka --only NAME[,NAME...] FILE.susz [WORKERS]")
+    Console.print("       pestka pack [--no-index] FILE.ndjson FILE.susz [WORKERS]")
+    Console.print("  FILE                a Susz file, or a lean4export ndjson file (packed in memory, slower; not with --brew or --drink); WORKERS defaults to 4")
+    Console.print("  --high-memory       the fast mode: less time, more memory (the low-memory mode is the default)")
+    Console.print("  --progress          what the workers are doing, on stderr, as they go")
+    Console.print("  --only NAME[,..]    check the named declarations only (prints `checked`, never `accepted`)")
+    Console.print("  --brew K            write a Kompot file K: what this check read, so the next one can skip what did not change (not with --drink, --only, --dealt, --ground)")
+    Console.print("  --drink K           skip declarations K carried from an earlier check by this build (see `susz kompot carry`); the result says how many (not with --brew, --only, --dealt, --ground)")
+    Console.print("  --kompot-sample N   with --drink, how many carried declarations to check anyway (default 1%, at least 20; 0 for none)")
+    Console.print("  --kompot-seed S     with --drink, the seed that picks the sample (default: from the clock; the seed used is printed)")
+    Console.print("  --help              this help; options for tests (--reorder-always, --show-placed, --dealt, --ground) are in docs/usage.md")
+    0
 
 decision HeldByMain
     date = "2026-11-14"
@@ -275,7 +294,7 @@ fn input(args: List<String>) -> Outcome
     match args
         [path] -> fileOf(path, 4)
         [path, n] -> fileOf(path, workersOf(n))
-        _ -> Outcome.Declined("usage: pestka [--high-memory] [--reorder-always] [--show-placed] [--progress] [--dealt] [--brew K | --drink K] FILE [WORKERS] | pestka --only NAME[,NAME...] FILE.susz [WORKERS] | pestka pack [--no-index] FILE.ndjson FILE.susz [WORKERS]")
+        _ -> Outcome.Declined("usage: pestka [--high-memory] [--reorder-always] [--show-placed] [--progress] [--dealt] [--brew K | --drink K] FILE [WORKERS] | pestka --only NAME[,NAME...] FILE.susz [WORKERS] | pestka pack [--no-index] FILE.ndjson FILE.susz [WORKERS] | pestka --help")
 
 fn fileOf(path: String, workers: Int) -> Outcome
     ? "A Susz file by its signature, otherwise lean4export's ndjson, packed into Susz 1 in memory and read as Susz (NdjsonThroughSusz)."
@@ -417,7 +436,7 @@ decision KompotOptions
         "--brew K writes a Kompot file K with what each declaration's check"
         "read; --drink K checks with a file susz kompot carry wrote, skipping"
         "the declarations it carried but a sample checked with the trap"
-        "(Kompot 0, susz docs/kompot.md, sections 7 and 9). Both check from"
+        "(Kompot version 1, susz docs/kompot.md, sections 7 and 9). Both check from"
         "the queue on any number of workers, each declaration alone"
         "(DeclarationsAlone in Check.Decl). --ground is refused with them:"
         "the ground machine takes values without recording them (ValuesSealed"
@@ -603,10 +622,10 @@ verify constsOf
 
 fn pestkaVersion() -> String
     ? "The version Kompot's PRODUCER names."
-    "0.2.4+kompot"
+    "0.3.0"
 
 verify pestkaVersion
-    pestkaVersion() => "0.2.4+kompot"
+    pestkaVersion() => "0.3.0"
 
 fn settingsOf(m: Memory) -> String
     ? "Kompot's PRODUCER settings: what of the options can change what Pestka reads or decides, the memory mode (its caches' limits)."

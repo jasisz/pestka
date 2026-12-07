@@ -66,6 +66,9 @@ bin/build-pgo TRAIN.ndjson # the same, guided by a profile of checking TRAIN
 .build/target/release/main [--high-memory] FILE.susz [WORKERS]  # or FILE.ndjson
 .build/target/release/main --only NAME[,NAME...] FILE.susz [WORKERS]
                            # check only some declarations, by the file's INDEX
+.build/target/release/main --brew K FILE.susz [WORKERS]   # check, and write the Kompot file K
+.build/target/release/main --drink K FILE.susz [WORKERS]  # check with K from susz kompot carry
+.build/target/release/main --help
 tests/run.sh               # fixtures in file order and with --reorder-always
 tests/only.sh              # --only on small files, with damaged INDEX sections
 tests/arena.sh DIR         # small Arena tests, in both orders, under bin/capped
@@ -126,6 +129,39 @@ reader allows it on, however small, so that `tests/run.sh` and
 `tests/arena.sh` check every file in both orders.
 
 The VM is far slower on large files; use it for `verify` and small inputs.
+
+### Kompot
+
+`--brew K` and `--drink K` (README, [Checking again with
+Kompot](../README.md#checking-again-with-kompot); the format is
+[docs/kompot.md](https://github.com/jasisz/susz/blob/main/docs/kompot.md)
+in susz) check the whole Susz file from the queue on any number of
+workers, each declaration on its own: no facts of other declarations are
+used (decision `DeclarationsAlone` in `check/decl.av`). The Kompot files
+are written and read by the host binding in `kompot-host/`, with the susz
+crate (capability `Kompot`, `kompot.av`); a plain run never reaches it.
+
+- The Kompot file names this build (the executable's SHA-256), Pestka's
+  version and the memory mode: `--drink` declines a file brewed by another
+  build or in another memory mode.
+- `--brew` writes K after the check, rejections included. It writes
+  nothing when the file cannot be read, when a pinned file changed during
+  the run (a decline), or when the check failed for Kompot's sake (a
+  declaration that used another's facts, a read of a constant the file
+  does not number); a failed write is said on stderr and leaves the
+  verdict as it is.
+- Inductive blocks, quotients and derivations that lost their reads are
+  marked to be checked again: they are never carried.
+- With `--drink`, a sampled declaration that fails, or reads outside its
+  allow-list, ends the run with a decline that asks for a full check.
+- The runtime reads files by path, so with these options Pestka reads the
+  Susz file only through the path the host gives after pinning it
+  (`/dev/fd/N`, `/proc/self/fd/N` on Linux; decision `PinnedFileRead` in
+  `main.av`).
+- Refused: an ndjson input (its Susz file is never written), `--only`,
+  `--dealt`, `--ground`, and `--brew` with `--drink` together.
+- `--kompot-sample N` and `--kompot-seed S` take a whole number; any other
+  value counts as not given (the default sample, a seed from the clock).
 
 ### Low-memory mode
 

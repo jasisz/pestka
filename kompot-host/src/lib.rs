@@ -1,5 +1,5 @@
 //! The host side of Pestka's Kompot capability (kompot.av): Kompot files
-//! (Kompot 0 draft 9, susz docs/kompot.md) written with `--brew` and read
+//! (Kompot version 1, file major 0, susz docs/kompot.md) written with `--brew` and read
 //! with `--drink`, with the susz crate. Nothing here takes part in a
 //! verdict: it pins and hashes, samples and moves lists between Pestka and
 //! the file.
