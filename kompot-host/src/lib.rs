@@ -45,6 +45,31 @@ struct Pins {
 
 static PINS: Mutex<Option<Pins>> = Mutex::new(None);
 
+/// The names of the pinned file's records for the trap's allow-lists
+/// (susz's `allow::FileSource`: MAIN read once more, without hashing),
+/// read on a thread of its own from `begin` on, while Pestka reads the
+/// file, when the run drinks with a sample that may not be empty.
+type Early = std::thread::JoinHandle<Result<susz::allow::FileSource<'static>, String>>;
+static EARLY: Mutex<Option<Early>> = Mutex::new(None);
+
+/// Whether this run drinks (`--drink`) with a sample other than
+/// `--kompot-sample 0`: only then is `FileSource` read early.
+fn drinks() -> bool {
+    let a: Vec<String> = std::env::args().collect();
+    a.iter().any(|x| x == "--drink") && !a.windows(2).any(|w| w[0] == "--kompot-sample" && w[1].trim() == "0")
+}
+
+/// `FileSource` of the pinned file `read` (the path `begin` gave). Its
+/// map lives to the end of the process.
+fn file_source(read: &str) -> Result<susz::allow::FileSource<'static>, String> {
+    let m = pinned(read, false, |p| {
+        // SAFETY: the file is only read; a change to it shows in `end`.
+        unsafe { p.susz.map() }.map_err(|e| format!("cannot read the pinned Susz file: {e}"))
+    })?;
+    let m: &'static [u8] = &Box::leak(Box::new(m))[..];
+    susz::allow::FileSource::new(m).map_err(|e| format!("the trap's allow-lists: {e}"))
+}
+
 /// Pins the executable and the Susz file at `path`; the path that reads
 /// the pinned file itself, which Pestka reads for the whole run (the
 /// signature sniff included), never `path` again.
@@ -64,6 +89,11 @@ fn begin(path: &str) -> Result<String, String> {
         return Err("pinned already (Kompot.begin twice)".into());
     }
     *g = Some(Pins { exe, susz, read: read.clone(), side, verified: false });
+    drop(g);
+    if drinks() {
+        let r = read.clone();
+        *EARLY.lock().unwrap() = Some(std::thread::spawn(move || file_source(&r)));
+    }
     Ok(read)
 }
 
@@ -331,9 +361,7 @@ fn drink(path: &str, susz: &str, version: &str, settings: &str, consts: &[u64], 
     } else {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1
     };
-    // only the sample's reads are kept: a file carried by the static key
-    // lists millions of closure reads (u52: 9.7 million), of which the
-    // trap needs the sample's
+    // only the sample's reads are kept: the trap needs the sample's
     let (k, build) = read_bound(path, susz, consts, &mut |o| draw(o, sample, seed).0)?;
     let own = producer(version, settings, 0, build)?;
     let p = &k.producer;
@@ -360,9 +388,38 @@ fn drink(path: &str, susz: &str, version: &str, settings: &str, consts: &[u64], 
     let carried: Vec<bool> = k.outcomes.iter().map(|&o| o == Outcome::Carried).collect();
     let nc = carried.iter().filter(|&&c| c).count();
     let (sampled, want) = draw(&k.outcomes, sample, seed);
-    // every sampled declaration is checked with the trap (7): one carried
-    // by its trace with its trace, one carried by its static key with the
-    // Merkle closure carry listed for it
+    // every sampled declaration is checked with the trap (7), with its
+    // allow-list derived from the pinned Susz file and K' (susz's
+    // `allow`, only when the sample is not empty, walking only the
+    // declarations the sample reaches): one carried by its trace with its
+    // listed reads and its closure, one carried by its static key with its
+    // Merkle closure
+    let ds: Vec<u32> = (0..nd as u32).filter(|&d| sampled[d as usize]).collect();
+    // read since `begin` when the run's arguments said it drinks
+    let early = EARLY.lock().unwrap().take();
+    let mut allow = if ds.is_empty() {
+        // a sample that came out empty: the early reading is let go
+        drop(early.map(|h| h.join()));
+        Vec::new()
+    } else {
+        let t = Instant::now();
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        pinned(susz, false, |_| Ok(()))?;
+        let src = match early {
+            Some(h) => h.join().map_err(|_| "the trap's allow-lists: the reading thread failed".to_string())??,
+            None => file_source(susz)?,
+        };
+        let (lists, walked) = susz::allow::allow_lists(&src, &k, &ds, threads).map_err(|e| format!("the trap's allow-lists: {e}"))?;
+        let decls = src.terms().decls();
+        eprintln!(
+            "kompot: allow-lists of {} declarations derived in {:.2} s ({} reads; {walked} sigs and values of {decls} declarations walked)",
+            ds.len(),
+            t.elapsed().as_secs_f64(),
+            lists.iter().map(|x| x.len()).sum::<usize>()
+        );
+        lists
+    }
+    .into_iter();
     let by_key = (0..nd).filter(|&d| sampled[d] && k.traces[d].untraced).count();
     eprintln!(
         "kompot: {path}: {nc} of {nd} declarations carried from {} ({} by the static key alone); a sample of {want} checked with the trap, {by_key} of them carried by the static key (seed {seed})",
@@ -372,7 +429,7 @@ fn drink(path: &str, susz: &str, version: &str, settings: &str, consts: &[u64], 
     let mut out = Vec::with_capacity(nd + 1);
     out.push((0..nd).map(|d| if sampled[d] { 7 } else { k.outcomes[d] as u64 }).collect());
     for d in 0..nd {
-        out.push(if sampled[d] { k.traces[d].reads.clone() } else { Vec::new() });
+        out.push(if sampled[d] { allow.next().expect("one allow-list per sampled declaration") } else { Vec::new() });
     }
     Ok(out)
 }
@@ -440,5 +497,49 @@ impl CapabilityProvider for KompotHost {
             }),
             _ => Err(bad(context)),
         }
+    }
+}
+
+#[cfg(test)]
+mod drink_tests {
+    use super::*;
+
+    /// `drink` with a sample of 0 marks nothing and derives no allow-list
+    /// (nothing of susz's `allow` runs); with every carried declaration
+    /// in the sample, each gets the allow-list `Allow` derives from the
+    /// pinned file. The only test that pins (`begin` pins once a process).
+    #[test]
+    fn a_sample_of_zero_traps_nothing_and_a_full_one_every_declaration() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/susz-vectors/accept/flags.susz");
+        let read = begin(path).unwrap();
+        let (side, sha, build) = pinned(&read, false, |p| Ok((p.side.clone(), p.susz.sha256, p.exe.sha256))).unwrap();
+        let nd = side.decl_consts.len();
+        assert!(nd > 1);
+        let k = Kompot {
+            binding: Binding { susz_sha256: sha, carried_from: [1; 32] },
+            producer: producer("v", "s", 0, build).unwrap(),
+            counts: side.counts.clone(),
+            outcomes: vec![Outcome::Carried; nd],
+            traces: vec![Trace::default(); nd],
+        };
+        let kp = std::env::temp_dir().join(format!("kompot-host-drink-{}.kompot", std::process::id()));
+        std::fs::write(&kp, k.to_bytes()).unwrap();
+        let kp = kp.to_string_lossy().into_owned();
+        let consts: Vec<u64> = side.decl_consts.iter().map(|&c| u64::from(c)).collect();
+        let none = drink(&kp, &read, "v", "s", &consts, 0, 1).unwrap();
+        assert_eq!(none.len(), nd + 1);
+        assert!(none[0].iter().all(|&o| o == Outcome::Carried as u64));
+        assert!(none[1..].iter().all(|r| r.is_empty()));
+        let all = drink(&kp, &read, "v", "s", &consts, nd as i64, 1).unwrap();
+        assert!(all[0].iter().all(|&o| o == 7));
+        let m = std::fs::read(path).unwrap();
+        let src = susz::allow::FileSource::new(&m).unwrap();
+        let a = susz::allow::Allow::new(&src, &k.producer);
+        for d in 0..nd {
+            assert_eq!(all[d + 1], a.reads(d as u32, &k.traces[d]).unwrap(), "declaration {d}");
+        }
+        // a later declaration's closure holds an earlier one's sig
+        assert!(all[1..].iter().any(|r| !r.is_empty()));
+        let _ = std::fs::remove_file(&kp);
     }
 }
