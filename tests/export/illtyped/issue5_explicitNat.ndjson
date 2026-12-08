@@ -1,0 +1,16 @@
+{"meta":{"exporter":{"name":"lean4export","version":"3.1.0"},"format":{"version":"3.1.0"},"lean":{"githash":"x","version":"4.34.1"}}}
+{"sort": 0, "ie": 0}
+{"in": 1, "str": {"pre": 0, "str": "False"}}
+{"axiom": {"name": 1, "type": 0, "levelParams": [], "isUnsafe": false}}
+{"in": 2, "str": {"pre": 0, "str": "Nat"}}
+{"const": {"name": 1, "us": []}, "ie": 1}
+{"def": {"name": 2, "type": 0, "value": 1, "levelParams": [], "all": [2], "hints": "opaque", "safety": "unsafe"}}
+{"natVal": "0", "ie": 2}
+{"in": 3, "str": {"pre": 0, "str": "t"}}
+{"const": {"name": 2, "us": []}, "ie": 3}
+{"bvar": 0, "ie": 4}
+{"lam": {"name": 3, "type": 3, "body": 4, "binderInfo": "default"}, "ie": 5}
+{"app": {"fn": 5, "arg": 2}, "ie": 6}
+{"in": 4, "str": {"pre": 0, "str": "bad"}}
+{"const": {"name": 1, "us": []}, "ie": 7}
+{"thm": {"name": 4, "type": 7, "value": 6, "levelParams": [], "all": [4]}}

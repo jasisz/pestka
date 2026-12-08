@@ -12,7 +12,7 @@ module Decl
         "checked apart; the verdict names the first failure in file order,"
         "as checking strictly in order would."
     exposes [runsWithout, constNames, axiomNamed, placesOf, job2, jobCost, perDecl, costOf, preCost, readPrefix, posOf, Run, Job, Admitted, Chunk, Checked, Checking, Part, Facts, Plan, Pre, Task, Done, planned, planPart, checkingOf, partOf, runTask, preRead, taskOf, blockMissing, tally, laneEnded, noFacts, readSpot, said, failText, checkAll, checkPart, skippedAmong, checkParallel, checkHeld, admit, due, chunks, checkChunk, combine, jobChecks]
-    depends [Bytes, Core.Names, Core.Levels, Core.Exprs, Core.Decls, Core.Lazy, Core.Cache, Check.Shapes, Check.State, Check.Tc, Check.IndAdd]
+    depends [Bytes, Core.Names, Core.Levels, Core.Exprs, Core.Decls, Core.Lazy, Core.Cache, Check.Shapes, Check.State, Check.Lits, Check.Tc, Check.IndAdd]
     effects [Console.error, Disk.readBytesAt, Time.unixMs]
 
 record Run
@@ -81,7 +81,8 @@ fn checkAll(decls: List<Decl>) -> Result<Run, Fail>
 fn admit(decls: List<Decl>) -> Admitted
     ? "Builds the environment from nothing; the deferred declarations wait in the result."
     ! [Console.error, Disk.readBytesAt, Time.unixMs]
-    admitAll(Run(env = Check.State.envEmpty(), closed = Core.Cache.empty(), checked = 0, trusted = 0, skipped = 0, jobs = [], pos = 0), decls)
+    ds = placers(decls, litNames, [])
+    admitAll(Run(env = Check.State.envLiterals(Check.State.envEmpty(), natOther(ds), stringOther(ds)), closed = Core.Cache.empty(), checked = 0, trusted = 0, skipped = 0, jobs = [], pos = 0), decls)
 
 verify admit
     admit([]).at => 0
@@ -527,6 +528,249 @@ verify literalsPlaced
     literalsPlaced([], 0, litNames) => -1
     literalsPlaced([axiomNamed("Nat", false), axiomNamed("x", false), axiomNamed("String", false)], 0, [Core.Names.str(Core.Names.anon(), "Nat"), Core.Names.str(Core.Names.anon(), "String")]) => 2
     literalsPlaced([axiomNamed("Nat", true), axiomNamed("String", false)], 0, [Core.Names.str(Core.Names.anon(), "Nat"), Core.Names.str(Core.Names.anon(), "String")]) => -1
+
+decision LiteralsNeedTheBuiltins
+    date = "2026-12-08"
+    reason =
+        "A literal stands for the built-in Nat or String, and its type is"
+        "the constant Nat (String), a use the kernel makes itself. It was"
+        "taken on trust: a safe def Nat := False, or a Nat whose second"
+        "constructor is Nat.next beside an identity Nat.succ, let 0 prove"
+        "False, as in Gruszka (jasisz/gruszka#5). Now a literal's type must"
+        "be placed before it, as a written Nat must (unknown constant"
+        "otherwise), and be the built-in: Nat : Type alone in its block,"
+        "with no parameters, indices or universe parameters, with exactly"
+        "Nat.zero : Nat and Nat.succ : Nat -> Nat; String : Type likewise,"
+        "with String.ofList : List Char -> String (List at level 0),"
+        "Char.ofNat : Nat -> Char and Char : Type, as strToCtor builds the"
+        "expansion. List.nil and List.cons may be other than constructors,"
+        "as the reference allows (hunt_prefixListConsHonest; Gruszka"
+        "declines there)."
+        "An unsafe or partial one is never placed, so it fails the shape"
+        "too. The shapes are read"
+        "once from the declarations that place those names, before the"
+        "environment is built, and the environment carries the answer"
+        "(envLiterals in Check.State): inferNatLit and the string literal's"
+        "inference in Check.Tc reject a literal of another type. So a Nat"
+        "in Prop or in a mutual block types no literal, where the reference"
+        "types it (hunt_natInPropLiteral, hunt_litRecMutualNatHonest in"
+        "tests/export). The Nat operations are still computed by name"
+        "whatever Nat is, as the reference does (natNamed, RigidHeadsStuck"
+        "in Check.Tc): gating them too, as Gruszka does, would accept"
+        "hunt_natAddCtorTrue, a fake prelude the reference rejects. Kompot"
+        "reads every one of those names in every declaration (implicit"
+        "built-ins), so a changed shape rechecks all."
+    chosen = "LiteralsNeedTheBuiltins"
+    rejected = ["ShapeAtEachLiteral", "LiteralTypeOnTrust"]
+    impacts = [admit, natOther, stringOther, natShaped, stringShaped]
+
+fn natOther(ds: List<Decl>) -> Bool
+    ? "Nat is placed by one of ds, the declarations that place the names literals stand for, and is not the built-in (LiteralsNeedTheBuiltins). A Nat never placed is not other: a literal's type is then an unknown constant."
+    match placer(ds, Check.Lits.nat)
+        Option.None -> false
+        Option.Some(d) -> Bool.not(natShaped(d))
+
+verify natOther
+    natOther([]) => false
+    natOther([axiomNamed("Nat", false)]) => true
+    natOther([sampleNat()]) => false
+
+fn natShaped(d: Decl) -> Bool
+    ? "The block of the built-in Nat: Nat : Type alone, with Nat.zero : Nat and Nat.succ : Nat -> Nat, in that order."
+    match d
+        Decl.Induct(types, ctors, _) -> Bool.and(oneType(types, Check.Lits.nat), natCtors(ctors))
+        _ -> false
+
+verify natShaped
+    natShaped(sampleNat()) => true
+    natShaped(axiomNamed("Nat", false)) => false
+
+fn oneType(types: List<IndType>, n: Name) -> Bool
+    ? "A block of one type, n : Type, with no universe parameters, parameters or indices."
+    match types
+        [t] -> Bool.and(Bool.and(t.head.name == n, List.len(t.head.params) == 0), Bool.and(Bool.and(t.numParams == 0, t.numIndices == 0), t.head.ty == Core.Exprs.sort(Level.Succ(Level.Zero))))
+        _ -> false
+
+verify oneType
+    oneType([], Check.Lits.nat) => false
+
+fn natCtors(ctors: List<Ctor>) -> Bool
+    ? "Nat.zero : Nat and Nat.succ : Nat -> Nat, and no other constructor."
+    match ctors
+        [z, s] -> Bool.and(Bool.and(z.head.name == Check.Lits.natZero, constOf(z.head.ty, Check.Lits.nat)), Bool.and(s.head.name == Check.Lits.natSucc, arrowOf(s.head.ty, Check.Lits.nat, Check.Lits.nat)))
+        _ -> false
+
+verify natCtors
+    natCtors([]) => false
+
+fn constOf(e: Expr, n: Name) -> Bool
+    ? "The constant n at no levels."
+    match e
+        Expr.Const(_, m, []) -> m == n
+        _ -> false
+
+verify constOf
+    constOf(Core.Exprs.cnst(Check.Lits.nat, []), Check.Lits.nat) => true
+    constOf(Core.Exprs.cnst(Check.Lits.nat, [Level.Zero]), Check.Lits.nat) => false
+
+fn arrowOf(e: Expr, a: Name, b: Name) -> Bool
+    ? "a -> b, both constants at no levels: the body names no variable."
+    match e
+        Expr.Pi(_, x, y) -> Bool.and(constOf(x, a), constOf(y, b))
+        _ -> false
+
+verify arrowOf
+    arrowOf(Core.Exprs.pi(Core.Names.anon(), Core.Exprs.cnst(Check.Lits.nat, []), Core.Exprs.cnst(Check.Lits.nat, []), Binder.Default), Check.Lits.nat, Check.Lits.nat) => true
+    arrowOf(Core.Exprs.pi(Core.Names.anon(), Core.Exprs.cnst(Check.Lits.nat, []), Core.Exprs.bvar(0), Binder.Default), Check.Lits.nat, Check.Lits.nat) => false
+
+fn stringOther(ds: List<Decl>) -> Bool
+    ? "String is placed by one of ds and a string literal is not the built-in's: String, Char, String.ofList and Char.ofNat of the built-ins' shapes, and Nat the built-in (LiteralsNeedTheBuiltins)."
+    match placer(ds, Check.Lits.string)
+        Option.None -> false
+        Option.Some(d) -> Bool.not(stringShaped(ds, d))
+
+verify stringOther
+    stringOther([]) => false
+    stringOther([axiomNamed("String", false)]) => true
+
+fn stringShaped(ds: List<Decl>, d: Decl) -> Bool
+    ? "The String block d is a plain type, Nat is the built-in, Char : Type, and String.ofList and Char.ofNat have the built-ins' types, as the expansion strToCtor uses them."
+    c = Check.Lits.name1("Char")
+    Bool.and(Bool.and(Bool.and(plainType(d, Check.Lits.string), Bool.and(natOther(ds) == false, placer(ds, Check.Lits.nat) != Option.None)), aType(headIn(ds, c))), Bool.and(ofListTyped(headIn(ds, Check.Lits.stringOfList)), arrowHead(headIn(ds, Check.Lits.name2("Char", "ofNat")), Check.Lits.nat, c)))
+
+verify stringShaped
+    stringShaped([], axiomNamed("String", false)) => false
+
+fn plainType(d: Decl, n: Name) -> Bool
+    ? "d places n as a type alone in its block, n : Type, with no universe parameters, parameters or indices."
+    match d
+        Decl.Induct(types, _, _) -> oneType(types, n)
+        _ -> false
+
+verify plainType
+    plainType(sampleNat(), Check.Lits.nat) => true
+
+fn aType(h: Option<Head>) -> Bool
+    ? "A constant of type Type at no universe parameters."
+    match h
+        Option.Some(x) -> Bool.and(List.len(x.params) == 0, x.ty == Core.Exprs.sort(Level.Succ(Level.Zero)))
+        Option.None -> false
+
+verify aType
+    aType(Option.None) => false
+    aType(Option.Some(Head(name = Check.Lits.nat, params = [], ty = Core.Exprs.sort(Level.Succ(Level.Zero))))) => true
+
+fn ofListTyped(h: Option<Head>) -> Bool
+    ? "String.ofList : List Char -> String, List at level 0, at no universe parameters."
+    match h
+        Option.Some(x) -> Bool.and(List.len(x.params) == 0, ofListType(x.ty))
+        Option.None -> false
+
+verify ofListTyped
+    ofListTyped(Option.None) => false
+
+fn ofListType(e: Expr) -> Bool
+    ? "List Char -> String, List at level 0."
+    match e
+        Expr.Pi(_, Expr.App(_, Expr.Const(_, l, [Level.Zero]), x), y) -> Bool.and(Bool.and(l == Check.Lits.name1("List"), constOf(x, Check.Lits.name1("Char"))), constOf(y, Check.Lits.string))
+        _ -> false
+
+verify ofListType
+    ofListType(Core.Exprs.pi(Core.Names.anon(), Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name1("List"), [Level.Zero]), Core.Exprs.cnst(Check.Lits.name1("Char"), [])), Core.Exprs.cnst(Check.Lits.string, []), Binder.Default)) => true
+    ofListType(Core.Exprs.bvar(0)) => false
+
+fn arrowHead(h: Option<Head>, a: Name, b: Name) -> Bool
+    ? "A constant at no universe parameters of type a -> b."
+    match h
+        Option.Some(x) -> Bool.and(List.len(x.params) == 0, arrowOf(x.ty, a, b))
+        Option.None -> false
+
+verify arrowHead
+    arrowHead(Option.None, Check.Lits.nat, Check.Lits.nat) => false
+
+fn headIn(ds: List<Decl>, n: Name) -> Option<Head>
+    ? "The head of the constant n as one of ds places it."
+    match placer(ds, n)
+        Option.Some(d) -> headOfIn(d, n)
+        Option.None -> Option.None
+
+verify headIn
+    headIn([axiomNamed("a", false)], Core.Names.str(Core.Names.anon(), "a")) => Option.Some(Head(name = Core.Names.str(Core.Names.anon(), "a"), params = [], ty = Core.Exprs.sort(Level.Zero)))
+
+fn headOfIn(d: Decl, n: Name) -> Option<Head>
+    ? "The head d gives the constant n: its own, or a constructor's of its block."
+    match d
+        Decl.Axiom(h, _) -> Option.Some(h)
+        Decl.Defn(h, _, _, _, _) -> Option.Some(h)
+        Decl.Thm(h, _, _) -> Option.Some(h)
+        Decl.Opaq(h, _, _, _) -> Option.Some(h)
+        Decl.Quot(h, _) -> Option.Some(h)
+        Decl.Induct(types, ctors, _) -> match typeHead(types, n)
+            Option.Some(h) -> Option.Some(h)
+            Option.None -> ctorHead(ctors, n)
+
+verify headOfIn
+    headOfIn(sampleNat(), Check.Lits.natZero) => Option.Some(Head(name = Check.Lits.natZero, params = [], ty = Core.Exprs.cnst(Check.Lits.nat, [])))
+
+fn typeHead(types: List<IndType>, n: Name) -> Option<Head>
+    ? "The head of the type n among types."
+    match types
+        [] -> Option.None
+        [t, ..rest] -> match t.head.name == n
+            true -> Option.Some(t.head)
+            false -> typeHead(rest, n)
+
+verify typeHead
+    typeHead([], Check.Lits.nat) => Option.None
+
+fn ctorHead(ctors: List<Ctor>, n: Name) -> Option<Head>
+    ? "The head of the constructor n among ctors."
+    match ctors
+        [] -> Option.None
+        [k, ..rest] -> match k.head.name == n
+            true -> Option.Some(k.head)
+            false -> ctorHead(rest, n)
+
+verify ctorHead
+    ctorHead([], Check.Lits.natZero) => Option.None
+
+fn placer(ds: List<Decl>, n: Name) -> Option<Decl>
+    ? "The first of ds that places n."
+    match ds
+        [] -> Option.None
+        [d, ..rest] -> match List.contains(placesOf(d), n)
+            true -> Option.Some(d)
+            false -> placer(rest, n)
+
+verify placer
+    placer([axiomNamed("a", false)], Check.Lits.nat) => Option.None
+
+fn placers(decls: List<Decl>, left: List<Name>, acc: List<Decl>) -> List<Decl>
+    ? "The declarations that place the names in left, the first of each, in file order: read until all are placed, at the prelude on Init and mathlib (LiteralsNeedTheBuiltins)."
+    match left
+        [] -> List.reverse(acc)
+        _ -> match decls
+            [] -> List.reverse(acc)
+            [d, ..rest] -> placersNext(rest, left, without(left, placesOf(d)), d, acc)
+
+verify placers
+    placers([axiomNamed("x", false), axiomNamed("Nat", false)], litNames, []) => [axiomNamed("Nat", false)]
+
+fn placersNext(rest: List<Decl>, left: List<Name>, now: List<Name>, d: Decl, acc: List<Decl>) -> List<Decl>
+    ? "d kept when it placed one of left."
+    match List.len(now) == List.len(left)
+        true -> placers(rest, left, acc)
+        false -> placers(rest, now, List.prepend(d, acc))
+
+verify placersNext
+    placersNext([], [], [], axiomNamed("x", false), []) => []
+
+fn sampleNat() -> Decl
+    ? "The built-in Nat's block, for examples."
+    Decl.Induct([IndType(head = Head(name = Check.Lits.nat, params = [], ty = Core.Exprs.sort(Level.Succ(Level.Zero))), numParams = 0, numIndices = 0, all = [Check.Lits.nat], ctors = [Check.Lits.natZero, Check.Lits.natSucc], numNested = 0, isRec = true, isUnsafe = false, isReflexive = Option.None, flags = Option.None)], [Ctor(head = Head(name = Check.Lits.natZero, params = [], ty = Core.Exprs.cnst(Check.Lits.nat, [])), induct = Check.Lits.nat, cidx = 0, numParams = 0, numFields = 0, isUnsafe = false), Ctor(head = Head(name = Check.Lits.natSucc, params = [], ty = Core.Exprs.pi(Core.Names.anon(), Core.Exprs.cnst(Check.Lits.nat, []), Core.Exprs.cnst(Check.Lits.nat, []), Binder.Default)), induct = Check.Lits.nat, cidx = 1, numParams = 0, numFields = 1, isUnsafe = false)], [])
+
+verify sampleNat
+    natOther([sampleNat()]) => false
 
 fn axiomNamed(n: String, unsafe: Bool) -> Decl
     ? "An axiom named n, for examples."
