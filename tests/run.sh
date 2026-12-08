@@ -46,13 +46,21 @@
 # that proved False are in soundness-findings/ under their own names.
 # Of them, from the audit of shortcuts of 2026-11-26: hunt_natAdd* (a
 # constructor or an axiom named Nat.add, which the reference computes on
-# literals by its name), hunt_litRecMutualNat* (a Nat in a mutual block,
-# its Nat.rec on a literal not computed as values), hunt_closedFailThenEager
+# literals by its name), hunt_litRecMutualNat* (a Nat in a mutual block, its
+# Nat.rec on a literal not computed as values; such a Nat is not the
+# built-in, so both are rejected at their literal, the Honest one too, which
+# the reference accepts), hunt_closedFailThenEager
 # (a closed pair found different without eagerReduce, equal with it),
-# hunt_natInPropLiteral (a Nat declared in Prop: its literals are proofs),
+# hunt_natInPropLiteral (a Nat declared in Prop: not the built-in, so its
+# literals are rejected, which the reference accepts as proofs),
 # hunt_groundNatAdd* (Nat.add at a level, also run with --ground, which
 # must unfold it), hunt_prefix* (a literal before a constant it stands for:
 # rejected on any number of workers, see below).
+# issue5_* (wellformed/ and illtyped/) are the vectors of Gruszka's issue 5
+# (jasisz/gruszka#5, reported by Mrmaxmeier): a literal whose type, Nat or
+# String, is unsafe, missing, a safe definition, or a Nat whose second
+# constructor is not Nat.succ, each proving False; and a Nat with its
+# literals used as they should be (LiteralsNeedTheBuiltins in Check.Decl).
 # hunt_imaxTriples* are made for the hunt's F2 (by hand, like the Arena beta's
 # 109_levelImaxNested twenty times under one max): imaxes deciding on twenty
 # independent triples of parameters, true for every assignment (Nested,

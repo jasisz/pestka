@@ -5,7 +5,7 @@ module Tc
         "step. The three call each other (whnf infers types for iota on"
         "structures, equality normalizes, inference checks equality), so"
         "they live in one module. Every function threads the checker state."
-    exposes [RI, LD, reachesRecursor, inferType, check, valueFits, ensureSort, isProp, whnf, whnfCore, isDefEq, sortLevel, withFacts, recFacts, majorInduct]
+    exposes [RI, LD, natSt, reachesRecursor, inferType, check, valueFits, ensureSort, isProp, whnf, whnfCore, isDefEq, sortLevel, withFacts, recFacts, majorInduct]
     depends [Core.Names, Core.Levels, Core.Exprs, Core.Univ, Core.Subst, Core.Apps, Core.Decls, Core.Lazy, Core.Cache, Check.State, Check.Lits, Core.Hash, Check.Shapes, Check.Ground]
     effects []
 
@@ -81,7 +81,7 @@ fn infer(st: St, e: Expr, only: Bool) -> Result<RE, Fail>
         false -> inferCached(st, e, only, cachedType(st, e, only))
 
 verify infer
-    resultExpr(infer(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.natLit(3), true)) => Core.Exprs.cnst(Check.Lits.name1("Nat"), [])
+    resultExpr(infer(natSt(), Core.Exprs.natLit(3), true)) => Core.Exprs.cnst(Check.Lits.name1("Nat"), [])
 
 fn cachedType(st: St, e: Expr, only: Bool) -> Option<Expr>
     ? "A known type of e: from the cache of closed terms checked in earlier declarations, else from this declaration's cache for the mode; inference also takes the type found by checking e, which is a type of e."
@@ -197,10 +197,30 @@ fn inferNatLit(st: St, n: Int) -> Result<RE, Fail>
     ? "Nat, for a literal within the size the kernel computes to; the reference bounds the literals it is given as those it computes."
     match Check.Lits.natTooBig(n)
         true -> Result.Err(Fail.Reject("Nat literal exceeds the 128 MiB size limit"))
-        false -> Result.Ok(RE(e = Core.Exprs.cnst(Check.Lits.nat, []), st = st))
+        false -> litType(st, Check.Lits.nat, st.env.natOther)
 
 verify inferNatLit
-    inferNatLit(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), 3) => Result.Ok(RE(e = Core.Exprs.cnst(Check.Lits.nat, []), st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)))
+    inferNatLit(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), 3) => Result.Err(Fail.Reject("unknown constant 'Nat'"))
+    inferNatLit(natSt(), 3) == Result.Ok(RE(e = Core.Exprs.cnst(Check.Lits.nat, []), st = natSt())) => true
+
+fn natSt() -> St
+    ? "A state whose environment holds a constant Nat, for examples with literals."
+    Check.State.fresh(Check.State.envSet(Check.State.envEmpty(), Check.Lits.nat, Const.CAxiom(Head(name = Check.Lits.nat, params = [], ty = Core.Exprs.sort(Level.Succ(Level.Zero))), false)), [], Safety.Safe)
+
+verify natSt
+    Check.State.lookup(natSt(), Check.Lits.nat) == Option.None => false
+
+fn litType(st: St, n: Name, other: Bool) -> Result<RE, Fail>
+    ? "The type of a literal, the constant n, a use of n as a written one is: placed before the declaration, else an unknown constant; and the built-in the literal stands for, unless other (LiteralsNeedTheBuiltins in Check.Decl)."
+    match Check.State.lookup(st, n)
+        Option.None -> Result.Err(bad("unknown constant '{Core.Names.render(n)}'"))
+        Option.Some -> match other
+            true -> Result.Err(bad("{Core.Names.render(n)} is not the built-in type a literal stands for"))
+            false -> Result.Ok(RE(e = Core.Exprs.cnst(n, []), st = st))
+
+verify litType
+    litType(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Check.Lits.string, false) => Result.Err(Fail.Reject("unknown constant 'String'"))
+    litType(Check.State.fresh(Check.State.envSet(Check.State.envEmpty(), Check.Lits.nat, Const.CAxiom(Head(name = Check.Lits.nat, params = [], ty = Core.Exprs.sort(Level.Zero)), false)), [], Safety.Safe), Check.Lits.nat, true) => Result.Err(Fail.Reject("Nat is not the built-in type a literal stands for"))
 
 fn inferCore(st: St, e: Expr, env: List<Expr>, only: Bool) -> Result<RE, Fail>
     ? "One inference step by the shape of e, whose loose bound variables stand for the free variables in env, the innermost first."
@@ -216,12 +236,12 @@ fn inferCore(st: St, e: Expr, env: List<Expr>, only: Bool) -> Result<RE, Fail>
         Expr.Pi -> piLoop(st, e, env, [], [], only)
         Expr.Let -> letLoop(st, e, env, [], only)
         Expr.NatLit(_, n) -> inferNatLit(st, n)
-        Expr.StrLit -> Result.Ok(RE(e = Core.Exprs.cnst(Check.Lits.string, []), st = st))
+        Expr.StrLit -> litType(st, Check.Lits.string, st.env.stringOther)
         Expr.Proj(_, s, i, x) -> inferProj(st, s, i, x, env, only)
 
 verify inferCore
     inferCore(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.bvar(0), [], true) => Result.Err(Fail.Reject("the type checker met a loose bound variable"))
-    inferCore(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.strLit("a"), [], true) => Result.Ok(RE(e = Core.Exprs.cnst(Check.Lits.name1("String"), []), st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)))
+    inferCore(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.strLit("a"), [], true) => Result.Err(Fail.Reject("unknown constant 'String'"))
     resultExpr(inferCore(Check.State.names(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Names.anon(), Core.Exprs.natLit(7), Option.None, Binder.Default).st, Core.Exprs.bvar(0), [Core.Exprs.fvar(0)], true)) => Core.Exprs.natLit(7)
 
 fn inferIn(st: St, e: Expr, env: List<Expr>, only: Bool) -> Result<RE, Fail>
@@ -746,7 +766,7 @@ fn bodyType(st: St, e: Expr, rev: List<Expr>, k: Int, only: Bool) -> Result<RE, 
         false -> openAgain(infer(St.update(st, open = was + k), minst(e, rev), only)?, was)
 
 verify bodyType
-    resultExpr(bodyType(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.natLit(1), [], 1, true)) => Core.Exprs.cnst(Check.Lits.name1("Nat"), [])
+    resultExpr(bodyType(natSt(), Core.Exprs.natLit(1), [], 1, true)) => Core.Exprs.cnst(Check.Lits.name1("Nat"), [])
 
 fn deepBody(st: St, e: Expr, rev: List<Expr>, k: Int, only: Bool) -> Result<RE, Fail>
     ? "A body inferred under its variables as it is. st.opened gets the k variables just opened, the outermost first, as arguments, one node each, and is put back after: around the first body this deep it holds no variable, so it always holds the variables of rev, the innermost last, after those of any closed term this stretch went into, which only make a key narrower. The open-term cache keys on it."
@@ -821,7 +841,7 @@ fn inferApp(st: St, e: Expr, f: Expr, a: Expr, env: List<Expr>, only: Bool) -> R
         true -> appSpine(st, e, env)
 
 verify inferApp
-    inferApp(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.app(Core.Exprs.natLit(1), Core.Exprs.natLit(2)), Core.Exprs.natLit(1), Core.Exprs.natLit(2), [], false) => Result.Err(Fail.Reject("function expected"))
+    inferApp(natSt(), Core.Exprs.app(Core.Exprs.natLit(1), Core.Exprs.natLit(2)), Core.Exprs.natLit(1), Core.Exprs.natLit(2), [], false) => Result.Err(Fail.Reject("function expected"))
 
 fn appChecked(st: St, f: Expr, a: Expr, env: List<Expr>) -> Result<RE, Fail>
     ? "The argument's type must equal the function's domain."
@@ -876,14 +896,14 @@ fn spineChecked(st: St, e: Expr) -> Result<RE, Fail>
         _ -> Result.Ok(typeLevel(spineCheckedIn(St.update(st, depth = d + 1), e)?, d))
 
 verify spineChecked
-    spineChecked(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.app(Core.Exprs.natLit(1), Core.Exprs.natLit(2))) => Result.Err(Fail.Reject("function expected"))
+    spineChecked(natSt(), Core.Exprs.app(Core.Exprs.natLit(1), Core.Exprs.natLit(2))) => Result.Err(Fail.Reject("function expected"))
 
 fn spineOuter(st: St, c: NatCtx, e: Expr) -> Result<RE, Fail>
     ? "The outermost level, a spine, its context c read off st already."
     spineRetry(spineCheckedIn(St.update(st, depth = 1), e), c, e)
 
 verify spineOuter
-    spineOuter(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), NatCtx(kinds = [], kindCounts = {}, kindsOpen = 0, open = 0, opened = Option.None, eager = false, fuel = -1, evaluating = false), Core.Exprs.app(Core.Exprs.natLit(1), Core.Exprs.natLit(2))) => Result.Err(Fail.Reject("function expected"))
+    spineOuter(natSt(), NatCtx(kinds = [], kindCounts = {}, kindsOpen = 0, open = 0, opened = Option.None, eager = false, fuel = -1, evaluating = false), Core.Exprs.app(Core.Exprs.natLit(1), Core.Exprs.natLit(2))) => Result.Err(Fail.Reject("function expected"))
 
 fn spineRetry(r: Result<RE, Fail>, c: NatCtx, e: Expr) -> Result<RE, Fail>
     ? "Done, or a job handed up worked out here and the spine checked again (OneDeepJob)."
@@ -896,7 +916,7 @@ fn spineRetry(r: Result<RE, Fail>, c: NatCtx, e: Expr) -> Result<RE, Fail>
         Result.Err(Fail.Stopped(n, st)) -> Result.Err(Fail.Stopped(n, st))
 
 verify spineRetry
-    resultExpr(spineRetry(Result.Err(Fail.Deep(Job.Infer(Core.Exprs.natLit(1)), Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe))), NatCtx(kinds = [], kindCounts = {}, kindsOpen = 0, open = 0, opened = Option.None, eager = false, fuel = -1, evaluating = false), Core.Exprs.natLit(2))) => Core.Exprs.cnst(Check.Lits.name1("Nat"), [])
+    resultExpr(spineRetry(Result.Err(Fail.Deep(Job.Infer(Core.Exprs.natLit(1)), natSt())), NatCtx(kinds = [], kindCounts = {}, kindsOpen = 0, open = 0, opened = Option.None, eager = false, fuel = -1, evaluating = false), Core.Exprs.natLit(2))) => Core.Exprs.cnst(Check.Lits.name1("Nat"), [])
 
 fn typeAgain(r: RE) -> RE
     ? "The result of checking again, taken as it is: a call that is not the last, so that the spine and its retry do not become one loop."
@@ -925,7 +945,7 @@ fn argType(st: St, x: Expr) -> Result<RE, Fail>
             _ -> infer(st, x, false)
 
 verify argType
-    resultExpr(argType(St.update(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), depth = 9000), Core.Exprs.natLit(3))) => Core.Exprs.cnst(Check.Lits.name1("Nat"), [])
+    resultExpr(argType(St.update(natSt(), depth = 9000), Core.Exprs.natLit(3))) => Core.Exprs.cnst(Check.Lits.name1("Nat"), [])
     argType(St.update(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), depth = 9000), Core.Exprs.app(Core.Exprs.natLit(1), Core.Exprs.natLit(2))) == Result.Err(Fail.Deep(Job.Infer(Core.Exprs.app(Core.Exprs.natLit(1), Core.Exprs.natLit(2))), St.update(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), depth = 9000))) => true
 
 fn spineCheckedIn(st: St, e: Expr) -> Result<RE, Fail>
@@ -934,7 +954,7 @@ fn spineCheckedIn(st: St, e: Expr) -> Result<RE, Fail>
     argsChecked(ft.st, ft.e, Core.Apps.argsOf(e), [])
 
 verify spineCheckedIn
-    spineCheckedIn(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.app(Core.Exprs.natLit(1), Core.Exprs.natLit(2))) => Result.Err(Fail.Reject("function expected"))
+    spineCheckedIn(natSt(), Core.Exprs.app(Core.Exprs.natLit(1), Core.Exprs.natLit(2))) => Result.Err(Fail.Reject("function expected"))
 
 fn argsChecked(st: St, ft: Expr, args: List<Expr>, pending: List<Expr>) -> Result<RE, Fail>
     ? "pending holds the arguments checked and not yet put into ft, newest first. A type that is not syntactically a pi gets them first and is then normalized."
@@ -1126,7 +1146,7 @@ fn appSpine(st: St, e: Expr, env: List<Expr>) -> Result<RE, Fail>
     appWalk(ft.st, ft.e, Core.Apps.argsOf(e), [], env)
 
 verify appSpine
-    appSpine(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.app(Core.Exprs.natLit(1), Core.Exprs.natLit(2)), []) => Result.Err(Fail.Reject("function expected"))
+    appSpine(natSt(), Core.Exprs.app(Core.Exprs.natLit(1), Core.Exprs.natLit(2)), []) => Result.Err(Fail.Reject("function expected"))
 
 fn appWalk(st: St, ft: Expr, args: List<Expr>, pending: List<Expr>, env: List<Expr>) -> Result<RE, Fail>
     ? "pending holds the arguments not yet substituted, newest first."
@@ -1322,7 +1342,7 @@ fn inferProj(st: St, s: Name, idx: Int, x: Expr, env: List<Expr>, only: Bool) ->
     projFrom(w.st, s, idx, minst(x, env), w.e, Core.Apps.fnOf(w.e), Core.Apps.argsOf(w.e))
 
 verify inferProj
-    inferProj(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Names.anon(), 0, Core.Exprs.natLit(1), [], true) => Result.Err(Fail.Reject("invalid projection"))
+    inferProj(natSt(), Core.Names.anon(), 0, Core.Exprs.natLit(1), [], true) => Result.Err(Fail.Reject("invalid projection"))
 
 fn projFrom(st: St, s: Name, idx: Int, x: Expr, ty: Expr, head: Expr, args: List<Expr>) -> Result<RE, Fail>
     ? "The type's head must be the projection's structure."
@@ -1425,7 +1445,7 @@ fn proofProjected(st: St, ty: Expr, proofRule: Bool) -> Result<RB, Fail>
         false -> Result.Ok(RB(b = false, st = st))
 
 verify proofProjected
-    proofProjected(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.natLit(1), true) => Result.Err(Fail.Reject("type expected"))
+    proofProjected(natSt(), Core.Exprs.natLit(1), true) => Result.Err(Fail.Reject("type expected"))
     proofProjected(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.sort(Level.Zero), false) => Result.Ok(RB(b = false, st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)))
 
 fn projParams(st: St, r: Expr, params: List<Expr>) -> Result<RE, Fail>

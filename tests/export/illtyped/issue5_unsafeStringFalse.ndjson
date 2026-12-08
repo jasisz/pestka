@@ -1,0 +1,11 @@
+{"meta":{"exporter":{"name":"lean4export","version":"3.1.0"},"format":{"version":"3.1.0"},"lean":{"githash":"x","version":"4.34.1"}}}
+{"sort": 0, "ie": 0}
+{"in": 1, "str": {"pre": 0, "str": "False"}}
+{"axiom": {"name": 1, "type": 0, "levelParams": [], "isUnsafe": false}}
+{"in": 2, "str": {"pre": 0, "str": "String"}}
+{"const": {"name": 1, "us": []}, "ie": 1}
+{"def": {"name": 2, "type": 0, "value": 1, "levelParams": [], "all": [2], "hints": "opaque", "safety": "unsafe"}}
+{"strVal": "x", "ie": 2}
+{"in": 3, "str": {"pre": 0, "str": "bad"}}
+{"const": {"name": 1, "us": []}, "ie": 3}
+{"thm": {"name": 3, "type": 3, "value": 2, "levelParams": [], "all": [3]}}

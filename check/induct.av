@@ -195,7 +195,7 @@ fn oneType(bs: BS, t: TypeIn, first: Bool) -> Result<TR, Fail>
         false -> oneTypeChecked(bs, t, first, Check.Tc.check(bs.st, t.ty)?)
 
 verify oneType
-    oneType(BS(blk = Check.Blk.start([], 0, [], 0), st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)), TypeIn(name = Core.Names.anon(), ty = Core.Exprs.natLit(1), ctors = [], flags = Option.None), true) => Result.Err(Fail.Reject("type expected"))
+    oneType(BS(blk = Check.Blk.start([], 0, [], 0), st = Check.Tc.natSt()), TypeIn(name = Core.Names.anon(), ty = Core.Exprs.natLit(1), ctors = [], flags = Option.None), true) => Result.Err(Fail.Reject("type expected"))
 
 fn oneTypeChecked(bs: BS, t: TypeIn, first: Bool, c: RE) -> Result<TR, Fail>
     ? "Walks the binders: parameters, then indices; the rest must be a sort."
@@ -723,7 +723,7 @@ fn elimAndKComputed(bs: BS) -> Result<BS, Fail>
         false -> Result.Ok(BS(blk = Blk.update(bs.blk, elim = Level.Param(freshU(bs.blk.lparams, 0)), k = kTarget(bs.blk)), st = z.st))
 
 verify elimAndKComputed
-    elimAndKComputed(BS(blk = Check.Blk.start([], 0, [TypeIn(name = Core.Names.anon(), ty = Core.Exprs.bvar(0), ctors = [CtorIn(name = Core.Names.anon(), ty = Core.Exprs.pi(Core.Names.anon(), Core.Exprs.natLit(1), Core.Exprs.bvar(0), Binder.Default))], flags = Option.None)], 0), st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe))) => Result.Err(Fail.Reject("type expected"))
+    elimAndKComputed(BS(blk = Check.Blk.start([], 0, [TypeIn(name = Core.Names.anon(), ty = Core.Exprs.bvar(0), ctors = [CtorIn(name = Core.Names.anon(), ty = Core.Exprs.pi(Core.Names.anon(), Core.Exprs.natLit(1), Core.Exprs.bvar(0), Binder.Default))], flags = Option.None)], 0), st = Check.Tc.natSt())) => Result.Err(Fail.Reject("type expected"))
     elimAndKComputed(BS(blk = Blk.update(Check.Blk.start([], 0, [], 0), notZero = true), st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe))) => Result.Ok(BS(blk = Blk.update(Check.Blk.start([], 0, [], 0), notZero = true, elim = Level.Param(Core.Names.str(Core.Names.anon(), "u"))), st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)))
 
 fn freshU(ps: List<Name>, i: Int) -> Name
