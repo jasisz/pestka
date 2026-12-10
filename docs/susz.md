@@ -20,7 +20,7 @@ converter, written in Aver, and checks the result. If the converter refuses
 the file, or the result is not accepted by the reader, Pestka falls back to
 reading the ndjson line by line, so a broken line is reported by its number.
 
-`pack` writes exactly the bytes `susz pack` writes, with or without the index.
+`pack` writes exactly the bytes `susz pack` writes; both always write the index.
 We test that on every export we have. It is a second implementation of the
 spec, and a benchmark for Aver. For real use, `susz pack` is faster.
 
@@ -54,7 +54,8 @@ memory keeps its blocks in memory.
 
 `--only` checks the named declarations of a Susz file instead of the whole
 file. It needs the INDEX section, which `main pack` always writes, and so
-does `susz pack` (since Susz 0.7.0; before, unless given `--no-index`). A
+does `susz pack`: Susz 0.7.0 dropped its `--no-index`, and 0.6 wrote the same
+bytes when not given it. A
 file without it, which the spec still allows and Pestka still reads in
 full, is declined with a message that says so. An ndjson file is declined too: pack it first.
 

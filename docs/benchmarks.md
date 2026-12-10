@@ -13,17 +13,20 @@ A large export is checked in two steps, as the Lean Kernel Arena does it
 (`bin/arena-run`):
 
 ```sh
-susz pack --no-index FILE.ndjson FILE.susz   # the Rust packer, github.com/jasisz/susz
-main FILE.susz [WORKERS]                     # Pestka on the Susz file
+susz pack FILE.ndjson FILE.susz   # the Rust packer, github.com/jasisz/susz
+main FILE.susz [WORKERS]          # Pestka on the Susz file
 ```
 
 The tables give the two steps apart. The total is their sum. The steps do
 not run at the same time, so the peak is Pestka's: the packer's peak is
-lower on every test (1.7 GB on `mathlib`).
+lower on every test (0.75 GB on `cslib`; see [packed sizes](#packed-sizes)).
 
-The packer is `susz` 6808070, built with `-C target-cpu=native`. Its numbers
-are taken with the ndjson file already in the page cache. Read cold from the
-disk, packing `mathlib` took 29–32 s and 47 G instead of 5.0 s and 35.6 G.
+The packer is `susz` 0.7.0 from crates.io, which always writes INDEX, built
+with `-C target-cpu=native`, at `nice -n 19` with the machine busy (load
+average about 20); its numbers are the second of two runs, with the ndjson
+file already in the page cache. The `mathlib` and `perf/` rows still give
+`susz` 6808070, which wrote no INDEX. Read cold from the disk, packing
+`mathlib` with 6808070 took 29–32 s and 47 G instead of 5.0 s and 35.6 G.
 
 ## Native
 
@@ -41,12 +44,12 @@ is the one test below that profile was made from.
 
 | Test | Verdict | Packing | Time, 4 workers | Peak, 4 workers | Instructions, 4 workers | Time, 1 worker | Peak, 1 worker | Instructions, 1 worker |
 |---|---|---|---|---|---|---|---|---|
-| `init` (58,170 declarations) | accepted | 0.3 s, 2.2 G | 3.5 s | 1.0 GB | 49.0 G | 6.1 s | 0.86 GB | 42.1 G |
-| `std` (101,286) | accepted | 0.5 s, 3.7 G | 5.1 s | 1.4 GB | 82.6 G | 10 s | 1.2 GB | 72.6 G |
+| `init` (58,170 declarations) | accepted | 0.22 s, 2.4 G | 3.5 s | 1.0 GB | 49.0 G | 6.1 s | 0.86 GB | 42.1 G |
+| `std` (101,286) | accepted | 0.24 s, 4.1 G | 5.1 s | 1.4 GB | 82.6 G | 10 s | 1.2 GB | 72.6 G |
 | `reachability` | accepted | 0.02 s, 0.2 G | 1.2 s | 0.45 GB | 21.1 G | 1.8 s | 0.35 GB | 20.7 G |
-| `con-leche` | accepted | 0.4 s, 3.1 G | 4.5 s | 1.3 GB | 75.4 G | 8.6 s | 1.2 GB | 68.4 G |
-| `cedar` | accepted | 0.7 s, 5.4 G | 7.5 s | 1.5 GB | 111.6 G | 15 s | 1.4 GB | 100.1 G |
-| `cslib` | accepted | 2.1 s, 14.6 G | 24 s | 3.4 GB | 345.9 G | 51 s | 3.2 GB | 332.1 G |
+| `con-leche` | accepted | 0.18 s, 3.3 G | 4.5 s | 1.3 GB | 75.4 G | 8.6 s | 1.2 GB | 68.4 G |
+| `cedar` | accepted | 0.28 s, 5.8 G | 7.5 s | 1.5 GB | 111.6 G | 15 s | 1.4 GB | 100.1 G |
+| `cslib` | accepted | 0.72 s, 15.6 G | 24 s | 3.4 GB | 345.9 G | 51 s | 3.2 GB | 332.1 G |
 | `mathlib` (702,040) | accepted | 5.0 s, 35.6 G | 66 s | 6.2 GB | 1.11 T | 173 s | 5.5 GB | 1.07 T |
 | `perf/`, 29 tests (in brackets `magma-list-deep-n36`) | as expected | 0.01 s, 0.8 G | 3.3 s (0.46 s) | 1.0 GB | 38.3 G (6.7 G) | 3.2 s (0.47 s) | 1.0 GB | 37.4 G (6.6 G) |
 
@@ -66,21 +69,27 @@ above:
 | `susz pack`, then Pestka on the Susz file | 71 s | 6.2 GB | 1149 G | 178 s | 5.5 GB | 1109 G |
 | Pestka on the ndjson file | 126 s | 6.2 GB | 1516 G | 218 s | 5.5 GB | 1449 G |
 
-Packed sizes, without INDEX:
+### Packed sizes
 
-| Test | ndjson | Susz |
-|---|---|---|
-| `init` | 348 MB | 34 MB |
-| `std` | 597 MB | 61 MB |
-| `reachability` | 19 MB | 1.9 MB |
-| `con-leche` | 551 MB | 54 MB |
-| `cedar` | 872 MB | 90 MB |
-| `cslib` | 2.42 GB | 250 MB |
-| `mathlib` | 6.18 GB | 637 MB |
+With INDEX, packed by `susz` 0.7.0 as above: the packer's wall time, cycles
+and peak memory footprint.
+
+| Test | ndjson | Susz | Packing time | Packing cycles | Packing peak |
+|---|---|---|---|---|---|
+| `init` | 348 MB | 35.6 MB | 0.22 s | 1.29 G | 0.25 GB |
+| `std` | 597 MB | 62.8 MB | 0.24 s | 2.12 G | 0.27 GB |
+| `reachability` | 19 MB | 2.0 MB | 0.02 s | 0.11 G | 0.04 GB |
+| `con-leche` | 551 MB | 54.4 MB | 0.18 s | 1.72 G | 0.29 GB |
+| `cedar` | 872 MB | 92.9 MB | 0.28 s | 3.03 G | 0.33 GB |
+| `cslib` | 2.42 GB | 258.7 MB | 0.72 s | 8.33 G | 0.75 GB |
+| `mathlib` | 6.18 GB | 652.9 MB | | | |
+
+`mathlib`'s packing was not measured again (its INDEX is 15.6 MB; Susz
+0.7.0's notes give a packing peak of 1.59 GB).
 
 ### Checking part of a file
 
-`--only NAME` on `mathlib.susz` packed with INDEX (623 MB, of which INDEX
+`--only NAME` on `mathlib.susz` packed with INDEX (653 MB, of which INDEX
 is 15.6 MB), against a full check of the same file. Plain `bin/build`, not
 PGO, four workers, one run each, on AC power with the machine otherwise
 quiet. "Read" is how many of the 702,040 declarations Pestka decodes MAIN

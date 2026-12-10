@@ -41,7 +41,7 @@ the Susz file. That is the fast way:
 
 ```bash
 cargo install susz
-susz pack mathlib.ndjson mathlib.susz   # 6.2 GB of ndjson to a far smaller file
+susz pack mathlib.ndjson mathlib.susz   # 6.2 GB of ndjson to 653 MB, INDEX included
 .build/target/release/main mathlib.susz [WORKERS]
 ```
 

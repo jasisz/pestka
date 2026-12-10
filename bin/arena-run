@@ -1,6 +1,6 @@
 #!/bin/sh
 # The Lean Kernel Arena entries: packs lean4export's ndjson into Susz 1 with
-# the Rust packer (github.com/jasisz/susz, without INDEX), then checks the
+# the Rust packer (github.com/jasisz/susz, which always writes INDEX), then checks the
 # Susz file with Pestka on WORKERS workers (four by default): the native
 # build, or with --wasm the wasm-gc build through bin/run-wasm --low-memory.
 #
@@ -30,7 +30,7 @@ tmp=$(mktemp "${TMPDIR:-/tmp}/pestka-arena.XXXXXX") || {
 }
 trap 'rm -f "$tmp"' EXIT
 trap 'rm -f "$tmp"; exit 2' HUP INT TERM
-why=$("$susz" pack --no-index "$in" "$tmp" 2>&1 >/dev/null)
+why=$("$susz" pack "$in" "$tmp" 2>&1 >/dev/null)
 status=$?
 case $status in
   0) ;;
