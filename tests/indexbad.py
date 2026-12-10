@@ -1,5 +1,6 @@
 """Damages the INDEX section of a Susz 1 file (Susz 1 spec, section 6a),
-for tests/only.sh: python3 -I indexbad.py MODE IN OUT [NAME]. MAIN and
+or takes it out, for tests/only.sh and tests/susz.sh:
+python3 -I indexbad.py MODE IN OUT [NAME]. MAIN and
 PROOFS are left as they are, so a full check of the damaged file gives the
 verdict of the original; a subset check that relies on the damaged entry
 must end as index invalid.
@@ -10,6 +11,9 @@ Modes:
   decl     NAME's entry in the name table gives another declaration
   kind     the kind of NAME's declaration entry changed (0 and 1 swapped,
            or 0 for any other kind)
+  drop     INDEX and its directory entry taken out, the rest laid out as
+           before: a valid file without INDEX, which the spec allows and a
+           reader must still read, though every packer writes INDEX
 """
 import struct
 import sys
@@ -108,7 +112,9 @@ def main():
     if not idx:
         sys.exit(3)
     body = idx[0][2]
-    if mode == "garbage":
+    if mode == "drop":
+        secs = [s for s in secs if s[0] != 5]
+    elif mode == "garbage":
         body[:] = bytes((i * 37 + 11) & 255 for i in range(len(body)))
     else:
         entries, names = parse(bytes(body))

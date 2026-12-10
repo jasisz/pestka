@@ -2176,7 +2176,7 @@ fn indexed(src: Src, d: Dir, plan: Plan) -> Outcome
     ? "INDEX read whole and the declarations asked for found in it; then MAIN up to the last of them (PartByIndex)."
     ! [Disk.readBytesAt]
     match d.index < 0
-        true -> Outcome.Declined("{nameOf(src)} has no INDEX section, which checking part of a file needs: pack it without --no-index")
+        true -> Outcome.Declined("{nameOf(src)} has no INDEX section, which checking part of a file needs: pack it again (pestka pack and susz pack write INDEX)")
         false -> match bytesAt(src, d.index, d.indexLength)
             Result.Err(e) -> Outcome.Declined("cannot read {nameOf(src)}: {e}")
             Result.Ok(b) -> withFound(src, d, plan, indexFound(b, d.decls, plan.asked))

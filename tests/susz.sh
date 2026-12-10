@@ -1,16 +1,15 @@
 #!/bin/sh
-# Packs every export the tests use into Susz 1 (docs/susz.md), with INDEX and
-# without (--no-index), and checks that Pestka says the same about each Susz
-# file as about the ndjson file: the same output, line for line, on one
+# Packs every export the tests use into Susz 1 (docs/susz.md), with INDEX,
+# takes INDEX out of a copy (tests/indexbad.py drop: the packer always
+# writes it, a reader must read a file without it), and checks that Pestka
+# says the same about each Susz file as about the ndjson file: the same output, line for line, on one
 # worker and on four, as given, with --reorder-always and with
 # --show-placed. The last prints the reader's decision whether checking may
 # leave file order, which must be the same for every format. A file pestka
 # pack refuses (a malformed export the packer already finds bad) is listed
-# and skipped. Also checks that packing is deterministic; that the file with
-# INDEX and the one without differ only by INDEX and its directory entry
-# (their outputs the same); that Pestka's packer and the Rust crate susz,
-# written apart, give the same bytes for both, when SUSZ_BIN names the
-# crate's binary; an export with two bad declarations; and files damaged by
+# and skipped. Also checks that packing is deterministic; that Pestka's
+# packer and the Rust crate susz, written apart, give the same bytes, when
+# SUSZ_BIN names the crate's binary; an export with two bad declarations; and files damaged by
 # tests/suszbad.py: each rejected (or declined) with the message the damage
 # calls for, the same on one worker and on four. Last, the reference crate's
 # test vectors for inductive blocks with flags and without isReflexive
@@ -70,11 +69,10 @@ check() {
     echo "FAIL $(basename "$f"): packing twice gave different bytes"
     fail=1
   fi
-  "$bin" pack --no-index "$f" "$s.n" >/dev/null 2>&1
+  python3 -I "$root/tests/indexbad.py" drop "$s" "$s.n" || { echo "FAIL $(basename "$f"): indexbad drop"; fail=1; }
   if [ -n "$susz" ]; then
     "$susz" pack "$f" "$s.z" >/dev/null 2>&1
-    "$susz" pack "$f" "$s.zn" --no-index >/dev/null 2>&1
-    if ! cmp -s "$s" "$s.z" || ! cmp -s "$s.n" "$s.zn"; then
+    if ! cmp -s "$s" "$s.z"; then
       echo "FAIL $(basename "$f"): pestka pack and susz pack differ"
       fail=1
     fi

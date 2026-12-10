@@ -29,7 +29,7 @@ fn ran(args: List<String>) -> Held
     ? "pestka pack, or the check the arguments ask for, with what main holds to the end (FactsHeldToExit)."
     ! [Console.error, Console.print, Disk.appendBytes, Disk.readBytesAt, Disk.size, Disk.writeBytes, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.begin, Kompot.end]
     match args
-        ["pack", ..rest] -> statusOnly(packArgs(withoutIndexFlag(rest, []), List.contains(rest, "--no-index") == false))
+        ["pack", ..rest] -> statusOnly(packArgs(rest))
         _ -> match Bool.or(List.contains(args, "--help"), List.contains(args, "-h"))
             true -> statusOnly(help())
             false -> checked(args)
@@ -39,7 +39,7 @@ fn help() -> Int
     ! [Console.print]
     Console.print("usage: pestka [OPTIONS] FILE [WORKERS]")
     Console.print("       pestka --only NAME[,NAME...] FILE.susz [WORKERS]")
-    Console.print("       pestka pack [--no-index] FILE.ndjson FILE.susz [WORKERS]")
+    Console.print("       pestka pack FILE.ndjson FILE.susz [WORKERS]")
     Console.print("  FILE                a Susz file, or a lean4export ndjson file (packed in memory, slower; not with --brew or --drink); WORKERS defaults to 4")
     Console.print("  --high-memory       the fast mode: less time, more memory (the low-memory mode is the default)")
     Console.print("  --progress          what the workers are doing, on stderr, as they go")
@@ -78,24 +78,31 @@ fn statusOnly(code: Int) -> Held
 verify statusOnly
     statusOnly(2).verdict.code => 2
 
-fn packArgs(args: List<String>, indexOn: Bool) -> Int
-    ? "pestka pack [--no-index] FILE.ndjson FILE.susz [WORKERS]: four workers by default."
+fn packArgs(args: List<String>) -> Int
+    ? "pestka pack FILE.ndjson FILE.susz [WORKERS]: four workers by default, always with INDEX; an option among the arguments is refused before anything is written, so it is never taken for a file."
     ! [Console.error, Console.print, Disk.appendBytes, Disk.readBytesAt, Disk.size, Disk.writeBytes, Time.unixMs]
-    match args
-        [src, dst] -> packed(Export.Pack.pack(src, dst, 4, indexOn))
-        [src, dst, n] -> packed(Export.Pack.pack(src, dst, workersOf(n), indexOn))
-        _ -> printed("usage: pestka pack [--no-index] FILE.ndjson FILE.susz [WORKERS]", 2)
+    match hasOption(args)
+        true -> printed(packUsage(), 2)
+        false -> match args
+            [src, dst] -> packed(Export.Pack.pack(src, dst, 4))
+            [src, dst, n] -> packed(Export.Pack.pack(src, dst, workersOf(n)))
+            _ -> printed(packUsage(), 2)
 
-fn withoutIndexFlag(args: List<String>, acc: List<String>) -> List<String>
-    ? "The arguments without --no-index, in their order."
-    match args
-        [] -> List.reverse(acc)
-        [a, ..rest] -> match a == "--no-index"
-            true -> withoutIndexFlag(rest, acc)
-            false -> withoutIndexFlag(rest, List.prepend(a, acc))
+fn packUsage() -> String
+    ? "The usage line of pestka pack."
+    "usage: pestka pack FILE.ndjson FILE.susz [WORKERS]"
 
-verify withoutIndexFlag
-    withoutIndexFlag(["--no-index", "a", "b"], []) => ["a", "b"]
+fn hasOption(args: List<String>) -> Bool
+    ? "Some argument starts with --."
+    match args
+        [] -> false
+        [a, ..rest] -> match String.startsWith(a, "--")
+            true -> true
+            false -> hasOption(rest)
+
+verify hasOption
+    hasOption(["a.ndjson", "--no-index"]) => true
+    hasOption(["a.ndjson", "a.susz", "4"]) => false
 
 fn checked(args: List<String>) -> Held
     ? "Reads and checks the file the arguments name, or with --only NAMES the declarations named; the verdict, with the input."
@@ -220,7 +227,7 @@ verify targetsSaid
     targetsSaid(3) => "3 declarations; "
 
 fn packed(r: Result<String, String>) -> Int
-    ? "pestka pack writes the export in Susz 1 (docs/susz.md), with INDEX unless --no-index: 0 when written, 1 when the export is not valid, 2 when it cannot be packed."
+    ? "pestka pack writes the export in Susz 1 (docs/susz.md), always with INDEX: 0 when written, 1 when the export is not valid, 2 when it cannot be packed."
     ! [Console.print]
     match r
         Result.Ok(m) -> printed(m, 0)
@@ -294,7 +301,7 @@ fn input(args: List<String>) -> Outcome
     match args
         [path] -> fileOf(path, 4)
         [path, n] -> fileOf(path, workersOf(n))
-        _ -> Outcome.Declined("usage: pestka [--high-memory] [--reorder-always] [--show-placed] [--progress] [--dealt] [--brew K | --drink K] FILE [WORKERS] | pestka --only NAME[,NAME...] FILE.susz [WORKERS] | pestka pack [--no-index] FILE.ndjson FILE.susz [WORKERS] | pestka --help")
+        _ -> Outcome.Declined("usage: pestka [--high-memory] [--reorder-always] [--show-placed] [--progress] [--dealt] [--brew K | --drink K] FILE [WORKERS] | pestka --only NAME[,NAME...] FILE.susz [WORKERS] | pestka pack FILE.ndjson FILE.susz [WORKERS] | pestka --help")
 
 fn fileOf(path: String, workers: Int) -> Outcome
     ? "A Susz file by its signature, otherwise lean4export's ndjson, packed into Susz 1 in memory and read as Susz (NdjsonThroughSusz)."

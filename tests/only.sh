@@ -10,6 +10,9 @@
 # it at badDep. useBad is checked: the proof of badDep, before it, is
 # admitted unchecked.
 #
+# deps.susz with INDEX taken out by tests/indexbad.py (pestka pack always
+# writes it) is declined by a subset check.
+#
 # INDEX damaged by tests/indexbad.py ends a subset check that relies on the
 # damaged entry as index invalid, and leaves a full check's verdict as it
 # was.
@@ -37,7 +40,7 @@ run() {
 }
 deps="$tmp/deps.susz"
 "$bin" pack "$root/tests/only/deps.ndjson" "$deps" >/dev/null || { echo "FAIL cannot pack deps.ndjson"; exit 1; }
-"$bin" pack --no-index "$root/tests/only/deps.ndjson" "$tmp/deps-n.susz" >/dev/null
+python3 -I "$root/tests/indexbad.py" drop "$deps" "$tmp/deps-n.susz" || { echo "FAIL indexbad drop"; exit 1; }
 run 1 '^rejected: badDep: ' "$deps"
 run 0 '^checked: good \(subset; 2 earlier declarations admitted unchecked\)$' --only good "$deps"
 run 0 '^checked: a \(subset; 1 earlier declarations admitted unchecked\)$' --only a "$deps"
@@ -49,9 +52,20 @@ run 0 '^checked: good\.\* \(subset; 7 earlier declarations admitted unchecked\)$
 run 1 '^rejected: bad: declaration type mismatch$' --only useBad,bad "$deps"
 run 2 '^declined: not found: nope, A\.x: ' --only nope,A,A.x "$deps"
 run 2 '^declined: not found: a\.\*: ' --only 'a.*' "$deps"
-run 2 '^declined: .*has no INDEX section.*--no-index' --only good "$tmp/deps-n.susz"
+run 2 '^declined: .*has no INDEX section' --only good "$tmp/deps-n.susz"
 run 2 '^declined: --only checks part of a Susz file' --only good "$root/tests/only/deps.ndjson"
 run 2 '^declined: usage: ' --only
+# pestka pack has no options: one (the --no-index of old) is refused with
+# the usage line, before anything is written.
+cp "$root/tests/only/deps.ndjson" "$tmp/keep.ndjson"
+"$bin" pack --no-index "$tmp/keep.ndjson" "$tmp/opt.susz" >"$tmp/out" 2>&1
+got=$?
+if [ "$got" -ne 2 ] || ! grep -q '^usage: pestka pack ' "$tmp/out" || [ -e "$tmp/opt.susz" ] || ! cmp -s "$tmp/keep.ndjson" "$root/tests/only/deps.ndjson"; then
+  echo "FAIL pack --no-index: status $got, expected 2 and nothing written; $(tail -1 "$tmp/out")"
+  fail=1
+else
+  echo "ok   pack --no-index -> $(tail -1 "$tmp/out")"
+fi
 damage() {
   # damage MODE NAME: deps.susz with INDEX damaged.
   python3 -I "$root/tests/indexbad.py" "$1" "$deps" "$tmp/bad.susz" $2 || { echo "FAIL indexbad $1"; fail=1; return 1; }

@@ -10,7 +10,7 @@ what is specific to Pestka.
 main FILE.susz [WORKERS]                                # check a Susz file
 main --only NAME[,NAME...] FILE.susz [WORKERS]          # check some declarations of it
 main FILE.ndjson [WORKERS]                              # convert in memory, then check
-main pack [--no-index] FILE.ndjson FILE.susz [WORKERS]  # write a Susz file
+main pack FILE.ndjson FILE.susz [WORKERS]               # write a Susz file
 ```
 
 Pestka tells the two inputs apart by the first four bytes of the file.
@@ -53,9 +53,10 @@ memory keeps its blocks in memory.
 ## Checking part of a file
 
 `--only` checks the named declarations of a Susz file instead of the whole
-file. It needs the INDEX section, which `susz pack` and `main pack` write
-unless given `--no-index`; a file without it is declined with a message that
-says so. An ndjson file is declined too: pack it first.
+file. It needs the INDEX section, which `main pack` always writes, and so
+does `susz pack` (since Susz 0.7.0; before, unless given `--no-index`). A
+file without it, which the spec still allows and Pestka still reads in
+full, is declined with a message that says so. An ndjson file is declined too: pack it first.
 
 ```sh
 main --only Nat.add_comm mathlib.susz                # one declaration

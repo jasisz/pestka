@@ -89,7 +89,7 @@ To check your own export, convert it to Susz and check that:
 
 ```sh
 cargo install susz
-susz pack --no-index MyModule.ndjson MyModule.susz
+susz pack MyModule.ndjson MyModule.susz
 .build/target/release/main MyModule.susz
 ```
 

@@ -119,12 +119,12 @@ fn lvs(q: P, xs: List<Int>, acc: List<Int>) -> Result<List<Int>, String>
 verify lvs
     lvs(P(path = "", out = [], written = 0, start = 0, names = 1, levels = 1, exprs = 0, decls = 0, nr = Ren(below = 1, m = {}), lr = Ren(below = 1, m = {}), er = Ren(below = 0, m = {}), needsFlags = false, kinds = 0), [3], []) => Result.Err("unknown level index 3")
 
-fn pack(src: String, dst: String, workers: Int, indexOn: Bool) -> Result<String, String>
-    ? "Packs src into dst in Susz 1, with INDEX or without; the counts written, or why not. It is packed in one step (OneStepPack), its lines parsed on workers (ParsedInRounds)."
+fn pack(src: String, dst: String, workers: Int) -> Result<String, String>
+    ? "Packs src into dst in Susz 1, always with INDEX; the counts written, or why not. It is packed in one step (OneStepPack), its lines parsed on workers (ParsedInRounds)."
     ! [Disk.readBytesAt, Disk.size, Disk.writeBytes, Disk.appendBytes]
     match Disk.writeBytes(dst, Bytes.fromList([]))
         Result.Err(e) -> Result.Err("cannot write {dst}: {e}")
-        Result.Ok(_) -> Export.Split.written2(dst, onePacked(src, workers, indexOn)?)
+        Result.Ok(_) -> Export.Split.written2(dst, onePacked(src, workers, true)?)
 
 decision OneStepPack
     date = "2026-11-11"

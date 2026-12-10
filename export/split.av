@@ -1386,7 +1386,9 @@ decision SectionsAndDirectory
         "A canonical file (Susz 1 spec, section 9) is the 16-byte header, then"
         "FLAGS when a block is flagged (empty, so at the same offset),"
         "NOREFL when a block's types have no isReflexive (empty too), MAIN,"
-        "PROOFS when a theorem has a block, INDEX unless --no-index, and"
+        "PROOFS when a theorem has a block, INDEX in a file (pestka pack always"
+        "writes it; the image packed in memory, PackedInMemory in Export.Pack,"
+        "has none), and"
         "SOURCE, the meta object of the export's header line byte for byte;"
         "then the trailer: the four counts, a directory entry per section in"
         "that order, the trailer's length and ZSUS. No PAD, no private"
@@ -1490,7 +1492,9 @@ decision IndexByDeclarations
         "offset as it writes it, and the packer kept every declared name"
         "with its declaration (DeclaredByStoredHash); the keys are sorted by"
         "a map keyed by them, which iterates in the order of its keys. The"
-        "table is the only new pass, skipped under --no-index."
+        "table is the only new pass, skipped for the image packed in memory"
+        "(PackedInMemory in Export.Pack), which a full check reads and never"
+        "needs INDEX for; a file pestka pack writes always has INDEX."
     chosen = "IndexByDeclarations"
     rejected = ["NoIndex", "NameIdsInTheTable"]
     impacts = [indexed, indexBytes, keyOnto, namesTable, sharedLen]
