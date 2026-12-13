@@ -6,11 +6,9 @@ module Subst
         "parameters. One traversal serves every operation; a subterm whose"
         "metadata shows the operation cannot touch it is returned as it is"
         "(for abstraction, one whose free variables' bits share none with"
-        "those abstracted),"
-        "and every rebuilt node of 32 or more tree nodes is remembered by hash"
-        "and binder depth, so a subterm shared many times in a DAG is rebuilt"
-        "once per depth, not once per path to it. Smaller nodes are cheaper"
-        "to rebuild than to look up."
+        "those abstracted). A bounded tree is traversed directly. In a"
+        "large tree, even small subtrees can be shared many times, so the"
+        "traversal remembers their results by expression and binder depth."
     exposes [Op, apply, instantiate, instantiateRev, instantiate1, lift, lower, abstractFVars, instLevelParams, sameParams, hasLooseBVar, hasLoose]
     depends [Core.Hash, Core.Names, Core.Levels, Core.Exprs, Core.Univ]
     effects []
@@ -101,11 +99,8 @@ verify idsBits
 fn untouched(op: Step, e: Expr, offset: Core.Exprs.Depth) -> Bool
     ? "Whether the operation cannot change e at this depth."
     match op
-        Step.Inst -> Core.Exprs.withinDepth(e, offset)
-        Step.InstRev -> Core.Exprs.withinDepth(e, offset)
-        Step.Lift -> Core.Exprs.withinDepth(e, offset)
-        Step.Lower -> Core.Exprs.withinDepth(e, offset)
         Step.Abstract(_, _, bits) -> Bits.and(Core.Exprs.varsOf(e), bits) == 0
+        _ -> Core.Exprs.withinDepth(e, offset)
 
 verify untouched
     untouched(stepFor(Op.Lift(1)), Core.Exprs.sort(Level.Zero), Core.Exprs.depthZero()) => true
@@ -221,10 +216,12 @@ verify stepFor
     stepFor(Op.Lift(-1)) => Step.Lift(Core.Exprs.depthZero())
 
 fn applyAt(op: Step, e: Expr, offset: Core.Exprs.Depth) -> Expr
-    ? "Applies op to e under offset binders; a term too small for the memo goes without one. small is called as the argument of done, not in tail position, so that it does not join a cycle of tail calls through lift."
-    match Core.Exprs.isSmall(e)
+    ? "An unsaturated tree size bounds all visits, including repeats. Once the size saturates, build starts a private memo for the children. The root cannot recur below itself. done keeps small out of a tail-call cycle through lift."
+    match Core.Exprs.treeSize(e) < 63
         true -> done(small(op, e, offset))
-        false -> go(op, e, offset, {}).e
+        false -> match untouched(op, e, offset)
+            true -> e
+            false -> build(op, e, offset, {}).e
 
 verify applyAt
     applyAt(stepFor(Op.Lift(1)), Core.Exprs.bvar(0), Core.Exprs.depthZero()) => Core.Exprs.bvar(1)
@@ -249,34 +246,41 @@ verify go
     go(stepFor(Op.Lift(1)), Core.Exprs.bvar(0), Core.Exprs.depthZero(), {}).e => Core.Exprs.bvar(1)
 
 fn visit(op: Step, e: Expr, offset: Core.Exprs.Depth, memo: Map<Core.Exprs.Key, Tuple<Expr, Expr>>) -> SR
-    ? "Variables are rewritten directly; compound nodes go through the memo."
+    ? "Inside a large traversal, reuse subtrees of eight or more nodes. All entries belong to this operation. keyAtDepth distinguishes different depths of the same expression, and hit checks the expression itself."
     match e
         Expr.BVar(_, i) -> SR(e = bvarStep(op, i, offset), memo = memo)
         Expr.FVar(_, id) -> SR(e = fvarStep(op, id, offset), memo = memo)
-        _ -> match Core.Exprs.isSmall(e)
-            true -> SR(e = small(op, e, offset), memo = memo)
+        _ -> match Core.Exprs.treeSize(e) < 8
+            true -> SR(e = smallNode(op, e, offset), memo = memo)
             false -> memoed(op, e, offset, memo, Core.Exprs.keyAtDepth(e, offset))
 
 verify visit
     visit(stepFor(Op.Abstract([3], 1, 3)), Core.Exprs.fvar(3), Core.Exprs.depthZero(), {}).e => Core.Exprs.bvar(0)
 
 fn small(op: Step, e: Expr, offset: Core.Exprs.Depth) -> Expr
-    ? "op on a term of fewer than 32 tree nodes, whose parts are all smaller: plain recursion that skips what op cannot touch, with no memo to carry, since only nodes of 32 or more are remembered."
+    ? "Plain traversal of a bounded tree, skipping the parts op cannot touch."
     match untouched(op, e, offset)
         true -> e
-        false -> match e
-            Expr.BVar(_, i) -> bvarStep(op, i, offset)
-            Expr.FVar(_, id) -> fvarStep(op, id, offset)
-            Expr.App(_, f, a) -> Core.Exprs.app(small(op, f, offset), small(op, a, offset))
-            Expr.Lam(_, t, b) -> Core.Exprs.lam(Core.Names.anon(), small(op, t, offset), small(op, b, Core.Exprs.deeper(offset)), Binder.Default)
-            Expr.Pi(_, t, b) -> Core.Exprs.pi(Core.Names.anon(), small(op, t, offset), small(op, b, Core.Exprs.deeper(offset)), Binder.Default)
-            Expr.Let(_, t, v, b) -> Core.Exprs.letE(Core.Names.anon(), small(op, t, offset), small(op, v, offset), small(op, b, Core.Exprs.deeper(offset)))
-            Expr.Proj(_, s, i, x) -> Core.Exprs.proj(s, i, small(op, x, offset))
-            _ -> e
+        false -> smallNode(op, e, offset)
 
 verify small
     small(stepFor(Op.Lift(1)), Core.Exprs.app(Core.Exprs.bvar(0), Core.Exprs.sort(Level.Zero)), Core.Exprs.depthZero()) => Core.Exprs.app(Core.Exprs.bvar(1), Core.Exprs.sort(Level.Zero))
     small(stepFor(Op.Inst([Core.Exprs.fvar(5)], 1)), Core.Exprs.lam(Core.Names.anon(), Core.Exprs.bvar(0), Core.Exprs.bvar(1), Binder.Default), Core.Exprs.depthZero()) => Core.Exprs.lam(Core.Names.anon(), Core.Exprs.fvar(5), Core.Exprs.fvar(5), Binder.Default)
+
+fn smallNode(op: Step, e: Expr, offset: Core.Exprs.Depth) -> Expr
+    ? "Rebuilds a node after the caller has ruled out the untouched case."
+    match e
+        Expr.BVar(_, i) -> bvarStep(op, i, offset)
+        Expr.FVar(_, id) -> fvarStep(op, id, offset)
+        Expr.App(_, f, a) -> Core.Exprs.app(small(op, f, offset), small(op, a, offset))
+        Expr.Lam(_, t, b) -> Core.Exprs.lam(Core.Names.anon(), small(op, t, offset), small(op, b, Core.Exprs.deeper(offset)), Binder.Default)
+        Expr.Pi(_, t, b) -> Core.Exprs.pi(Core.Names.anon(), small(op, t, offset), small(op, b, Core.Exprs.deeper(offset)), Binder.Default)
+        Expr.Let(_, t, v, b) -> Core.Exprs.letE(Core.Names.anon(), small(op, t, offset), small(op, v, offset), small(op, b, Core.Exprs.deeper(offset)))
+        Expr.Proj(_, s, i, x) -> Core.Exprs.proj(s, i, small(op, x, offset))
+        _ -> e
+
+verify smallNode
+    smallNode(stepFor(Op.Lift(1)), Core.Exprs.bvar(0), Core.Exprs.depthZero()) => Core.Exprs.bvar(1)
 
 fn memoed(op: Step, e: Expr, offset: Core.Exprs.Depth, memo: Map<Core.Exprs.Key, Tuple<Expr, Expr>>, key: Core.Exprs.Key) -> SR
     ? "A node already rebuilt at this depth is reused."
@@ -547,13 +551,13 @@ verify applySpec
     applySpec(Op.Lift(1), Core.Exprs.app(Core.Exprs.bvar(0), Core.Exprs.bvar(1)), 1) => Core.Exprs.app(Core.Exprs.bvar(0), Core.Exprs.bvar(2))
 
 verify apply law applySpec
-    given k: Int = 0..8
+    given k: Int = 0..9
     given which: Int = 0..4
     given offset: Int = 0..2
     apply(sampleOp(which), sampleTerm(k), offset) => applySpec(sampleOp(which), sampleTerm(k), offset)
 
 verify abstractFVars law undoneByInstantiateRev
-    given k: Int = 0..8
+    given k: Int = 0..9
     when Core.Exprs.looseRange(sampleTerm(k)) == 0
     instantiateRev(abstractFVars(sampleTerm(k), [7, 8]), [Core.Exprs.fvar(7), Core.Exprs.fvar(8)]) => sampleTerm(k)
 
@@ -568,10 +572,19 @@ fn sampleTerm(k: Int) -> Expr
         5 -> doubled(Core.Exprs.app(Core.Exprs.bvar(0), Core.Exprs.fvar(7)), 6)
         6 -> doubled(Core.Exprs.lam(Core.Names.anon(), Core.Exprs.bvar(1), Core.Exprs.app(Core.Exprs.bvar(0), Core.Exprs.bvar(2)), Binder.Default), 5)
         7 -> Core.Exprs.app(Core.Exprs.fvar(7), Core.Exprs.lam(Core.Names.anon(), Core.Exprs.fvar(8), Core.Exprs.app(Core.Exprs.bvar(0), Core.Exprs.fvar(7)), Binder.Default))
-        _ -> doubled(Core.Exprs.pi(Core.Names.anon(), Core.Exprs.fvar(8), Core.Exprs.app(Core.Exprs.bvar(0), Core.Exprs.fvar(7)), Binder.Default), 6)
+        8 -> doubled(Core.Exprs.pi(Core.Names.anon(), Core.Exprs.fvar(8), Core.Exprs.app(Core.Exprs.bvar(0), Core.Exprs.fvar(7)), Binder.Default), 6)
+        _ -> sharedUnderBinder(doubled(Core.Exprs.app(Core.Exprs.bvar(0), Core.Exprs.bvar(1)), 2))
 
 verify sampleTerm
     Core.Exprs.treeSize(sampleTerm(5)) => 63
+
+fn sharedUnderBinder(t: Expr) -> Expr
+    ? "Uses the same term twice at depth zero and twice under a binder. Index zero changes meaning across the binder."
+    pair = Core.Exprs.app(t, t)
+    Core.Exprs.lam(Core.Names.anon(), pair, pair, Binder.Default)
+
+verify sharedUnderBinder
+    Core.Exprs.treeSize(sharedUnderBinder(doubled(Core.Exprs.app(Core.Exprs.bvar(0), Core.Exprs.bvar(1)), 2))) => 63
 
 fn doubled(e: Expr, n: Int) -> Expr
     ? "e applied to itself, n times over: a shared DAG whose tree doubles at each level."
