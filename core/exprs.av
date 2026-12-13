@@ -1093,7 +1093,7 @@ verify isClosed law sameAsRange
     isClosed(wordSample(i)) => looseRange(wordSample(i)) == 0
 
 fn isSmall(e: Expr) -> Bool
-    ? "treeSize(e) < 32, read on the machine word: the size below which substitution keeps no memo."
+    ? "treeSize(e) < 32, read on the machine word: used by level substitution and the reduction machine."
     match packedOf(e)
         Option.Some(w) -> Bits.and(Int.div(w.value, 33554432), 63) < 32
         Option.None -> true
