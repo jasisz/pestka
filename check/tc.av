@@ -5486,7 +5486,7 @@ decision SaturatedRangeWalked
         "infer walks a saturated one exactly (hasLoose) before refusing it."
     chosen = "SaturatedRangeWalked"
     rejected = ["SaturatedRangeAsLoose"]
-    impacts = [lgo, lvisit, fitsVar, looseIndices]
+    impacts = [lgo, lvisit, fitsVar, matOrder]
 
 fn lgo(e: Expr, off: Int, depth: Int, env: List<Clo>, ms: MS, memo: Memo) -> LS
     ? "As Core.Subst.go for instantiation: what has no loose bound variable at or above off is left alone."
@@ -5689,7 +5689,7 @@ fn matOrder(todo: List<Tuple<Clo, Bool>>, seen: Map<Int, Bool>, forced: Map<Int,
             false -> match d
                 Clo.Clo(id, e, cenv) -> match Bool.or(id < 0, Bool.or(Map.has(seen, id), Map.has(forced, id)))
                     true -> matOrder(rest, seen, forced, out)
-                    false -> matOrder(needsOnto(looseIndices(e, 0, []), cenv, List.prepend((d, true), rest)), Map.set(seen, id, true), forced, out)
+                    false -> matOrder(needsOnto(Core.Subst.looseIndices(e, 0, []), cenv, List.prepend((d, true), rest)), Map.set(seen, id, true), forced, out)
 
 verify matOrder
     matOrder([(Clo.Clo(2, Core.Exprs.bvar(0), [Clo.Clo(1, Core.Exprs.bvar(0), [Clo.Clo(-1, Core.Exprs.natLit(1), [])])]), false)], {}, {}, []) == [Clo.Clo(1, Core.Exprs.bvar(0), [Clo.Clo(-1, Core.Exprs.natLit(1), [])]), Clo.Clo(2, Core.Exprs.bvar(0), [Clo.Clo(1, Core.Exprs.bvar(0), [Clo.Clo(-1, Core.Exprs.natLit(1), [])])])] => true
@@ -5705,26 +5705,6 @@ fn needsOnto(ixs: List<Int>, cenv: List<Clo>, todo: List<Tuple<Clo, Bool>>) -> L
 
 verify needsOnto
     needsOnto([0, 5], [Clo.Clo(-1, Core.Exprs.natLit(1), [])], []) == [(Clo.Clo(-1, Core.Exprs.natLit(1), []), false)] => true
-
-fn looseIndices(e: Expr, off: Int, acc: List<Int>) -> List<Int>
-    ? "The loose bound variables of e below off binders, as indices into the environment, onto acc; a part with none is not walked, and a variable bound by the off binders is none (SaturatedRangeWalked)."
-    match Core.Exprs.within(e, off)
-        true -> acc
-        false -> match e
-            Expr.BVar(_, i) -> match Core.Exprs.indexValue(i) < off
-                true -> acc
-                false -> List.prepend(Core.Exprs.indexValue(i) - off, acc)
-            Expr.App(_, f, a) -> looseIndices(a, off, looseIndices(f, off, acc))
-            Expr.Lam(_, t, b) -> looseIndices(b, off + 1, looseIndices(t, off, acc))
-            Expr.Pi(_, t, b) -> looseIndices(b, off + 1, looseIndices(t, off, acc))
-            Expr.Let(_, _, t, v, b) -> looseIndices(b, off + 1, looseIndices(v, off, looseIndices(t, off, acc)))
-            Expr.Proj(_, _, _, x) -> looseIndices(x, off, acc)
-            _ -> acc
-
-verify looseIndices
-    looseIndices(Core.Exprs.app(Core.Exprs.bvar(2), Core.Exprs.lam(Core.Names.anon(), Core.Exprs.bvar(0), Core.Exprs.bvar(1), Binder.Default)), 0, []) => [0, 0, 2]
-    looseIndices(Core.Exprs.natLit(1), 0, []) => []
-    looseIndices(Core.Exprs.bvar(16382), 16383, []) => []
 
 verify matClo
     matClo(Clo.Clo(-1, Core.Exprs.natLit(1), []), MS(next = 0, forced = {})).e => Core.Exprs.natLit(1)

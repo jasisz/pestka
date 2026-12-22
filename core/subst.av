@@ -9,7 +9,7 @@ module Subst
         "those abstracted). A bounded tree is traversed directly. In a"
         "large tree, even small subtrees can be shared many times, so the"
         "traversal remembers their results by expression and binder depth."
-    exposes [Op, apply, instantiate, instantiateRev, instantiate1, lift, lower, abstractFVars, instLevelParams, sameParams, hasLooseBVar, hasLoose]
+    exposes [Op, apply, instantiate, instantiateRev, instantiate1, lift, lower, abstractFVars, instLevelParams, sameParams, hasLooseBVar, hasLoose, looseIndices]
     depends [Core.Hash, Core.Names, Core.Levels, Core.Exprs, Core.Univ]
     effects []
 
@@ -848,21 +848,25 @@ fn looseWalk(todo: List<Tuple<Expr, Int>>, above: Bool, seen: Map<Core.Exprs.Key
                 true -> match looseNode(e, i, above)
                     true -> true
                     false -> looseWalk(rest, above, seen)
-                false -> looseLarge(e, i, rest, above, seen, Core.Exprs.keyAt(e, i))
+                false -> match firstVisit(seen, Core.Exprs.keyAt(e, i), e, i)
+                    Option.None -> looseWalk(rest, above, seen)
+                    Option.Some(m) -> looseWalk(looseChildren(e, i, rest), above, m)
 
 verify looseWalk
     looseWalk([(Core.Exprs.bvar(2), 1)], false, {}) => false
     looseWalk([(Core.Exprs.bvar(2), 1)], true, {}) => true
 
-fn looseLarge(e: Expr, i: Int, rest: List<Tuple<Expr, Int>>, above: Bool, seen: Map<Core.Exprs.Key, List<Tuple<Expr, Int>>>, key: Core.Exprs.Key) -> Bool
-    ? "Skip a shared subtree only at an index already searched."
+fn firstVisit(seen: Map<Core.Exprs.Key, List<Tuple<Expr, Int>>>, key: Core.Exprs.Key, e: Expr, i: Int) -> Option<Map<Core.Exprs.Key, List<Tuple<Expr, Int>>>>
+    ? "Skip a shared subtree only at an index already searched. Check the term and index even when the hashes agree."
     xs = Option.withDefault(Map.get(seen, key), [])
     match List.contains(xs, (e, i))
-        true -> looseWalk(rest, above, seen)
-        false -> looseWalk(looseChildren(e, i, rest), above, Map.set(seen, key, List.prepend((e, i), xs)))
+        true -> Option.None
+        false -> Option.Some(Map.set(seen, key, List.prepend((e, i), xs)))
 
-verify looseLarge
-    looseLarge(doubled(Core.Exprs.bvar(2), 5), 2, [], false, {Core.Exprs.key(1) => [(doubled(Core.Exprs.bvar(2), 5), 0)]}, Core.Exprs.key(1)) => true
+verify firstVisit
+    firstVisit({Core.Exprs.key(1) => [(Core.Exprs.bvar(2), 0)]}, Core.Exprs.key(1), Core.Exprs.bvar(2), 0) => Option.None
+    firstVisit({Core.Exprs.key(1) => [(Core.Exprs.bvar(2), 0)]}, Core.Exprs.key(1), Core.Exprs.bvar(2), 1) == Option.None => false
+    firstVisit({Core.Exprs.key(1) => [(Core.Exprs.bvar(2), 0)]}, Core.Exprs.key(1), Core.Exprs.bvar(3), 0) == Option.None => false
 
 fn looseChildren(e: Expr, i: Int, rest: List<Tuple<Expr, Int>>) -> List<Tuple<Expr, Int>>
     ? "The index shifts in a body alone."
@@ -877,6 +881,67 @@ fn looseChildren(e: Expr, i: Int, rest: List<Tuple<Expr, Int>>) -> List<Tuple<Ex
 
 verify looseChildren
     looseChildren(Core.Exprs.letE(Core.Names.anon(), Core.Exprs.bvar(1), Core.Exprs.bvar(2), Core.Exprs.bvar(3)), 0, []) => [(Core.Exprs.bvar(1), 0), (Core.Exprs.bvar(2), 0), (Core.Exprs.bvar(3), 1)]
+
+decision SharedClosureIndices
+    date = "2026-12-22"
+    reason =
+        "To build a deep closure from the bottom, matOrder needs to know"
+        "which entries of its environment are used. It already visits a"
+        "closure only once, but it used to list every path to a variable"
+        "first. Visit each large subterm once per depth as in looseWalk."
+        "Small parts still go straight to the old walk."
+    chosen = "SharedClosureIndices"
+    rejected = ["EveryPathToAVariable"]
+    impacts = [looseIndices, indexWalk, firstVisit]
+
+fn looseIndices(e: Expr, off: Int, acc: List<Int>) -> List<Int>
+    ? "Environment indices used below off binders, onto acc. Repetitions are immaterial to the order in which closures are built."
+    match Core.Exprs.isSmall(e)
+        true -> smallIndices(e, off, acc)
+        false -> indexWalk([(e, off)], {}, acc)
+
+verify looseIndices
+    looseIndices(Core.Exprs.app(Core.Exprs.bvar(2), Core.Exprs.lam(Core.Names.anon(), Core.Exprs.bvar(0), Core.Exprs.bvar(1), Binder.Default)), 0, []) => [0, 0, 2]
+    looseIndices(Core.Exprs.natLit(1), 0, []) => []
+    looseIndices(Core.Exprs.bvar(16382), 16383, []) => []
+    List.len(looseIndices(doubled(Core.Exprs.bvar(1), 12), 0, [])) => 32
+    List.contains(looseIndices(sharedUnderBinder(doubled(Core.Exprs.bvar(1), 6)), 0, []), 0) => true
+    List.contains(looseIndices(sharedUnderBinder(doubled(Core.Exprs.bvar(1), 6)), 0, []), 1) => true
+
+fn indexWalk(todo: List<Tuple<Expr, Int>>, seen: Map<Core.Exprs.Key, List<Tuple<Expr, Int>>>, acc: List<Int>) -> List<Int>
+    ? "Collect the dependencies of a closure without expanding a shared term into a tree."
+    match todo
+        [] -> acc
+        [(e, i), ..rest] -> match Core.Exprs.within(e, i)
+            true -> indexWalk(rest, seen, acc)
+            false -> match Core.Exprs.isSmall(e)
+                true -> indexWalk(rest, seen, smallIndices(e, i, acc))
+                false -> match firstVisit(seen, Core.Exprs.keyAt(e, i), e, i)
+                    Option.None -> indexWalk(rest, seen, acc)
+                    Option.Some(m) -> indexWalk(looseChildren(e, i, rest), m, acc)
+
+verify indexWalk
+    indexWalk([(Core.Exprs.bvar(2), 1)], {}, []) => [1]
+
+fn smallIndices(e: Expr, off: Int, acc: List<Int>) -> List<Int>
+    ? "Indices used by a small term. Test each variable even where the loose range is saturated (SaturatedRangeWalked in Check.Tc)."
+    match Core.Exprs.within(e, off)
+        true -> acc
+        false -> match e
+            Expr.BVar(_, i) -> match Core.Exprs.indexValue(i) < off
+                true -> acc
+                false -> List.prepend(Core.Exprs.indexValue(i) - off, acc)
+            Expr.App(_, f, a) -> smallIndices(a, off, smallIndices(f, off, acc))
+            Expr.Lam(_, t, b) -> smallIndices(b, off + 1, smallIndices(t, off, acc))
+            Expr.Pi(_, t, b) -> smallIndices(b, off + 1, smallIndices(t, off, acc))
+            Expr.Let(_, _, t, v, b) -> smallIndices(b, off + 1, smallIndices(v, off, smallIndices(t, off, acc)))
+            Expr.Proj(_, _, _, x) -> smallIndices(x, off, acc)
+            Expr.BinderNote(_, _, _, x) -> smallIndices(x, off, acc)
+            _ -> acc
+
+verify smallIndices
+    smallIndices(Core.Exprs.bvar(16382), 16383, []) => []
+    smallIndices(Core.Exprs.bvar(16383), 16383, []) => [0]
 
 fn looseAt(e: Expr, i: Int, above: Bool) -> Bool
     ? "A small subtree, skipping one whose loose range rules out the index."
