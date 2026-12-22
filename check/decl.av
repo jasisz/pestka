@@ -11,8 +11,8 @@ module Decl
         "environment at its own place in the file, so that they can be"
         "checked apart; the verdict names the first failure in file order,"
         "as checking strictly in order would."
-    exposes [runsWithout, constNames, axiomNamed, placesOf, job2, jobCost, perDecl, costOf, preCost, readPrefix, posOf, Run, Job, Admitted, Chunk, Checked, Checking, Part, Facts, Plan, Pre, Task, Done, planned, planPart, checkingOf, partOf, runTask, preRead, taskOf, blockMissing, tally, laneEnded, noFacts, readSpot, said, failText, checkAll, checkPart, skippedAmong, checkParallel, checkHeld, admit, due, chunks, checkChunk, combine, jobChecks]
-    depends [Bytes, Core.Names, Core.Levels, Core.Exprs, Core.Decls, Core.Lazy, Core.Cache, Check.Shapes, Check.State, Check.Lits, Check.Tc, Check.IndAdd]
+    exposes [runsWithout, constNames, axiomNamed, placesOf, job2, jobCost, perDecl, costOf, preCost, readPrefix, posOf, Run, Job, Admitted, Chunk, Checked, Checking, Part, Facts, Plan, Pre, Task, Done, planned, planPart, checkingOf, partOf, runTask, preRead, taskOf, blockMissing, tally, laneEnded, noFacts, readSpot, said, failText, checkAll, checkPart, skippedAmong, checkParallel, checkHeld, admit, natReport, due, chunks, checkChunk, combine, jobChecks]
+    depends [Bytes, Core.Names, Core.Levels, Core.Exprs, Core.Decls, Core.Lazy, Core.Cache, Check.Shapes, Check.State, Check.Lits, Check.Tc, Check.NatOps, Check.IndAdd]
     effects [Console.error, Disk.readBytesAt, Time.unixMs]
 
 record Run
@@ -81,11 +81,41 @@ fn checkAll(decls: List<Decl>) -> Result<Run, Fail>
 fn admit(decls: List<Decl>) -> Admitted
     ? "Builds the environment from nothing; the deferred declarations wait in the result."
     ! [Console.error, Disk.readBytesAt, Time.unixMs]
-    ds = placers(decls, litNames, [])
-    admitAll(Run(env = Check.State.envLiterals(Check.State.envEmpty(), natOther(ds), stringOther(ds)), closed = Core.Cache.empty(), checked = 0, trusted = 0, skipped = 0, jobs = [], pos = 0), decls)
+    admitAll(initialRun(decls), decls)
 
 verify admit
     admit([]).at => 0
+
+fn initialRun(decls: List<Decl>) -> Run
+    ? "An empty environment with the literal shapes of the entire file."
+    ds = placers(decls, litNames, [])
+    Run.update(emptyAdmitted().run, env = Check.State.envLiterals(Check.State.envEmpty(), natOther(ds), stringOther(ds)))
+
+verify initialRun
+    initialRun([axiomNamed("Nat", false)]).env.natOther => true
+
+fn natReport(decls: List<Decl>) -> String
+    ? "For --nat-ops build only through the last possible candidate, with the same literal information as a full run. No deferred jobs run."
+    ! [Console.error, Disk.readBytesAt, Time.unixMs]
+    a = admitAll(initialRun(decls), List.take(decls, natPrefix(decls, 0, 0)))
+    Check.NatOps.summary(a.run.env)
+
+verify natReport
+    natReport([]) => "native Nat 0/14"
+
+fn natPrefix(ds: List<Decl>, i: Int, end: Int) -> Int
+    ? "How many declarations to include to reach every candidate."
+    match ds
+        [] -> end
+        [Decl.Defn(h, _, _, Safety.Safe, _), ..rest] -> match h.name
+            Name.Str(Name.Str(Name.Anon, "Nat", _), op, _) -> match Check.Lits.isNatOp(op)
+                true -> natPrefix(rest, i + 1, i + 1)
+                false -> natPrefix(rest, i + 1, end)
+            _ -> natPrefix(rest, i + 1, end)
+        [_, ..rest] -> natPrefix(rest, i + 1, end)
+
+verify natPrefix
+    natPrefix([axiomNamed("a", false)], 0, 0) => 0
 
 fn emptyAdmitted() -> Admitted
     ? "What building nothing gives, for examples."
@@ -554,10 +584,8 @@ decision LiteralsNeedTheBuiltins
         "inference in Check.Tc reject a literal of another type. So a Nat"
         "in Prop or in a mutual block types no literal, where the reference"
         "types it (hunt_natInPropLiteral, hunt_litRecMutualNatHonest in"
-        "tests/export). The Nat operations are still computed by name"
-        "whatever Nat is, as the reference does (natNamed, RigidHeadsStuck"
-        "in Check.Tc): gating them too, as Gruszka does, would accept"
-        "hunt_natAddCtorTrue, a fake prelude the reference rejects. Kompot"
+        "tests/export). For the later change to binary arithmetic see"
+        "NativeAfterEquations in Check.NatOps. Kompot"
         "reads every one of those names in every declaration (implicit"
         "built-ins), so a changed shape rechecks all."
     chosen = "LiteralsNeedTheBuiltins"
@@ -2330,7 +2358,7 @@ fn applied(run: Run, a: Addition) -> Run
         Addition.Skipped -> Run.update(run, skipped = run.skipped + 1, pos = run.pos + 1)
         Addition.Deferred(h, v, isThm, c) -> deferAdded(run, h, v, isThm, c)
         Addition.Derived(env) -> Run.update(run, env = env, checked = run.checked + 1, pos = run.pos + 1)
-        Addition.Block(cs) -> Run.update(run, env = mergeConsts(run.env, Map.entries(cs)), checked = run.checked + 1, pos = run.pos + 1)
+        Addition.Block(cs) -> Run.update(run, env = mergeConsts(checkedBlocks(run.env, cs), Map.entries(cs)), checked = run.checked + 1, pos = run.pos + 1)
         Addition.Trusted(cs) -> Run.update(run, env = addConsts(run.env, cs), trusted = run.trusted + 1, pos = run.pos + 1)
 
 verify applied
@@ -2338,10 +2366,40 @@ verify applied
     applied(Run(env = Check.State.envEmpty(), closed = Core.Cache.empty(), checked = 0, trusted = 0, skipped = 0, jobs = [], pos = 0), Addition.Block({})).checked => 1
     applied(Run(env = Check.State.envEmpty(), closed = Core.Cache.empty(), checked = 0, trusted = 0, skipped = 0, jobs = [], pos = 0), Addition.Trusted([])).trusted => 1
 
+fn checkedBlocks(env: Env, cs: Map<Name, Const>) -> Env
+    ? "Only blocks derived and compared by IndAdd can authorize arithmetic. Check constructor order on the derived type itself."
+    match Map.get(cs, Check.Lits.nat)
+        Option.Some(Const.CInduct(t)) -> Env.update(env, checkedNat = Bool.and(Bool.not(env.natOther), t.ctors == [Check.Lits.natZero, Check.Lits.natSucc]))
+        _ -> match Map.get(cs, Check.Lits.name1("Bool"))
+            Option.Some(Const.CInduct(t)) -> Env.update(env, checkedBool = boolBlock(t, cs))
+            _ -> env
+
+verify checkedBlocks
+    checkedBlocks(Check.State.envEmpty(), {}).checkedNat => false
+
+fn boolBlock(t: IndType, cs: Map<Name, Const>) -> Bool
+    ? "Bool : Type alone with false then true, both nullary."
+    b = Check.Lits.name1("Bool")
+    match Bool.and(oneType([t], b), Bool.and(t.all == [b], t.ctors == [Check.Lits.boolFalse, Check.Lits.boolTrue]))
+        true -> Bool.and(boolCtor(Map.get(cs, Check.Lits.boolFalse), 0), boolCtor(Map.get(cs, Check.Lits.boolTrue), 1))
+        false -> false
+
+verify boolBlock
+    boolBlock(IndType(head = Head(name = Check.Lits.nat, params = [], ty = Core.Exprs.sort(Level.Succ(Level.Zero))), numParams = 0, numIndices = 0, all = [Check.Lits.nat], ctors = [], numNested = 0, isRec = false, isUnsafe = false, isReflexive = Option.None, flags = Option.None), {}) => false
+
+fn boolCtor(c: Option<Const>, i: Int) -> Bool
+    ? "A fieldless constructor of Bool in position i."
+    match c
+        Option.Some(Const.CCtor(k)) -> Bool.and(Bool.and(k.cidx == i, k.numFields == 0), constOf(k.head.ty, Check.Lits.name1("Bool")))
+        _ -> false
+
+verify boolCtor
+    boolCtor(Option.None, 0) => false
+
 fn deferAdded(run: Run, h: Head, v: Option<Proof>, isThm: Bool, c: Const) -> Run
     ? "The constant joins the environment, and its type and value wait to be checked against the environment before it. Its place is read before the environment is passed on, so that the add has it alone."
     upTo = Check.State.envSize(run.env)
-    Run.update(run, env = Check.State.envSet(run.env, h.name, c), jobs = List.prepend(Job(pos = run.pos, upTo = upTo, head = h, value = v, isThm = isThm), run.jobs), pos = run.pos + 1)
+    Run.update(run, env = Check.State.envSet(Check.NatOps.consider(run.env, h, c), h.name, c), jobs = List.prepend(Job(pos = run.pos, upTo = upTo, head = h, value = v, isThm = isThm), run.jobs), pos = run.pos + 1)
 
 verify deferAdded
     deferAdded(Run(env = Check.State.envEmpty(), closed = Core.Cache.empty(), checked = 0, trusted = 0, skipped = 0, jobs = [], pos = 0), Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.sort(Level.Zero)), Option.None, false, Const.CAxiom(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.sort(Level.Zero)), false)).pos => 1

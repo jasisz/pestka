@@ -3,8 +3,8 @@ module Lits
         "Names the kernel knows by heart, the expansion of Nat and String"
         "literals into constructor applications, and the Nat operations the"
         "reference kernel computes on literals instead of unfolding."
-    exposes [nat, string, natZero, natSucc, boolTrue, boolFalse, stringOfList, quot, quotMk, eagerReduce, dontcare, name1, name2, natLitToCtor, strToCtor, natValue, natOp, isNatOp, boolExpr, natTooBig, succOf]
-    depends [Core.Names, Core.Levels, Core.Exprs, Check.State]
+    exposes [nat, string, natZero, natSucc, boolTrue, boolFalse, stringOfList, quot, quotMk, eagerReduce, dontcare, name1, name2, natLitToCtor, strToCtor, natValue, natOp, natOps, isNatOp, native, sampleOps, boolExpr, natTooBig, succOf]
+    depends [Core.Names, Core.Levels, Core.Exprs, Core.Decls, Check.State]
     effects []
 
 fn name1(a: String) -> Name
@@ -105,28 +105,40 @@ verify natValue
     natValue(Core.Exprs.cnst(name2("Nat", "zero"), [])) => Option.Some(0)
     natValue(Core.Exprs.bvar(0)) => Option.None
 
+natOps: List<String> = ["add", "sub", "mul", "div", "mod", "gcd", "beq", "ble", "land", "lor", "xor", "shiftLeft", "shiftRight", "pow"]
+
 fn isNatOp(op: String) -> Bool
-    ? "The binary Nat functions the kernel computes on literals. A match, not a search of a list: the list was built anew at each call, on every step of the machine over a constant of Nat (on a CFSG computation 13% of the time)."
-    match op
-        "add" -> true
-        "sub" -> true
-        "mul" -> true
-        "div" -> true
-        "mod" -> true
-        "gcd" -> true
-        "beq" -> true
-        "ble" -> true
-        "land" -> true
-        "lor" -> true
-        "xor" -> true
-        "shiftLeft" -> true
-        "shiftRight" -> true
-        "pow" -> true
-        _ -> false
+    ? "A candidate name during admission. Reduction consults only the resulting table."
+    List.contains(natOps, op)
 
 verify isNatOp
     isNatOp("add") => true
     isNatOp("log2") => false
+
+fn native(st: St, op: String) -> Bool
+    ? "The operation passed its equations and is in this declaration's prefix. A Kompot trap replaces the prefix with a block, keeping the real cut."
+    match Map.get(st.env.nativeAt, op)
+        Option.None -> false
+        Option.Some(at) -> match at < st.upTo
+            true -> true
+            false -> match st.kompot
+                Kompot.On(k) -> Bool.and(Bool.and(k.trap, at < k.cut), Map.has(st.block, name2("Nat", op)))
+                Kompot.Off -> false
+
+verify native
+    native(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), "add") => false
+    native(sampleOps(), "add") => true
+    native(St.update(sampleOps(), upTo = 0), "add") => false
+    native(sampleOps(), "pred") => false
+    native(St.update(sampleOps(), upTo = 1), "add") => true
+    native(St.update(sampleOps(), upTo = 1), "mul") => false
+
+fn sampleOps() -> St
+    ? "A prefix with arithmetic enabled, for examples of reduction."
+    Check.State.fresh(Env.update(Check.State.envEmpty(), size = 5, nativeAt = {"add" => 0, "mul" => 1, "land" => 2, "div" => 3, "beq" => 4}), [], Safety.Safe)
+
+verify sampleOps
+    sampleOps().upTo => 5
 
 fn boolExpr(b: Bool) -> Expr
     ? "Bool.true or Bool.false."

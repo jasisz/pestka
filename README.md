@@ -128,8 +128,10 @@ susz kompot carry old.susz old.kompot new.susz new.kompot  # what carries to new
   Each declaration is checked on its own, without facts found by other
   declarations, so it costs more than a plain run.
 - `--drink K` takes a file `susz kompot carry` wrote for this Susz file,
-  from a file the same Pestka build brewed in the same memory mode;
-  anything else is declined. Declarations that carried are not checked
+  from a file the same Pestka build brewed in the same memory mode.
+  The two files must also agree on which Nat operations Pestka can
+  compute natively. Otherwise `--drink` declines the file.
+  Declarations that carried are not checked
   again, except a random sample checked with a trap: a read outside what
   the declaration read before ends the run, which then asks for a full
   check. Inductive blocks and quotients are always checked again. The last
@@ -163,6 +165,13 @@ Pestka implements Lean's type theory, including:
   [lean4#15374](https://github.com/leanprover/lean4/pull/15374)), and
   `Quot` in `Sort (max 1 u)` when the export declares it so
   ([lean4#15023](https://github.com/leanprover/lean4/pull/15023)).
+
+Pestka uses native arithmetic for a Nat operation only after checking
+the file's definition against its recursion equations on fresh variables.
+An operation such as `Nat.mul` can rely on `Nat.add` only if addition
+has already passed. If an equation fails or the attempt runs out of
+steps, the checker unfolds the definition as usual. Run
+`pestka --nat-ops FILE` to see which operations passed.
 
 The input is [Susz 1](https://github.com/jasisz/susz/blob/main/docs/spec.md)
 or lean4export ndjson 3.1 or 3.2. Format 3.2 gives every inductive type the

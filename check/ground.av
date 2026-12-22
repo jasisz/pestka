@@ -142,9 +142,9 @@ fn ground(st: St, e: Expr) -> GV
     GV(v = litOf(o.v), kept = o.kept)
 
 verify ground
-    ground(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), Core.Exprs.natLit(2)), Core.Exprs.natLit(3))).v => Option.Some(Core.Exprs.natLit(5))
-    ground(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.app(Core.Exprs.lam(Core.Names.anon(), Core.Exprs.sort(Level.Zero), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "mul"), []), Core.Exprs.bvar(0)), Core.Exprs.bvar(0)), Binder.Default), Core.Exprs.natLit(7))).v => Option.Some(Core.Exprs.natLit(49))
-    ground(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "beq"), []), Core.Exprs.natLit(2)), Core.Exprs.natLit(2))).v => Option.Some(Core.Exprs.cnst(Check.Lits.boolTrue, []))
+    ground(Check.Lits.sampleOps(), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), Core.Exprs.natLit(2)), Core.Exprs.natLit(3))).v => Option.Some(Core.Exprs.natLit(5))
+    ground(Check.Lits.sampleOps(), Core.Exprs.app(Core.Exprs.lam(Core.Names.anon(), Core.Exprs.sort(Level.Zero), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "mul"), []), Core.Exprs.bvar(0)), Core.Exprs.bvar(0)), Binder.Default), Core.Exprs.natLit(7))).v => Option.Some(Core.Exprs.natLit(49))
+    ground(Check.Lits.sampleOps(), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "beq"), []), Core.Exprs.natLit(2)), Core.Exprs.natLit(2))).v => Option.Some(Core.Exprs.cnst(Check.Lits.boolTrue, []))
     ground(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.fvar(0)).v => Option.None
     ground(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.cnst(Check.Lits.name1("c"), [])).v => Option.None
 
@@ -471,35 +471,36 @@ fn levelsIn(cls: List<Level>, ls: LSub, acc: List<Level>) -> List<Level>
 verify levelsIn
     levelsIn([], noSub(), []) => []
 
-fn natOpOf(n: Name) -> Option<String>
+fn natOpOf(st: St, n: Name) -> Option<String>
     ? "The operation of a binary Nat function the kernel computes on literals."
     match n
-        Name.Str(Name.Str(Name.Anon, "Nat", _), op, _) -> match Check.Lits.isNatOp(op)
+        Name.Str(Name.Str(Name.Anon, "Nat", _), op, _) -> match Check.Lits.native(st, op)
             true -> Option.Some(op)
             false -> Option.None
         _ -> Option.None
 
 verify natOpOf
-    natOpOf(Check.Lits.name2("Nat", "add")) => Option.Some("add")
-    natOpOf(Check.Lits.name2("Nat", "log2")) => Option.None
+    natOpOf(Check.Lits.sampleOps(), Check.Lits.name2("Nat", "add")) => Option.Some("add")
+    natOpOf(Check.Lits.sampleOps(), Check.Lits.name2("Nat", "log2")) => Option.None
 
 fn constStep(st: St, m: GM, n: Name, lv: List<Level>) -> MC
-    ? "A constant at the head: Nat arithmetic, named at no levels as the reference kernel compares the whole constant, with both operands waiting goes to them first, as the reference kernel does, and with fewer waits for them; otherwise, as for Nat.add at a level, what the constant is decides."
-    match natOpAt(n, lv)
+    ? "A validated operation at no levels forces its two operands when both are waiting. Every other constant goes by its declaration."
+    match natOpAt(st, n, lv)
         Option.Some(op) -> match m.stack
             [Frame.FArg(a), Frame.FArg(b), ..rest] -> forceCell(GM.update(m, stack = List.prepend(Frame.FNat(op, b), rest)), a)
             _ -> partial(m, Core.Exprs.cnst(n, lv))
         Option.None -> constFound(st, m, n, lv, Check.State.lookup(st, n))
 
-fn natOpAt(n: Name, lv: List<Level>) -> Option<String>
+fn natOpAt(st: St, n: Name, lv: List<Level>) -> Option<String>
     ? "natOpOf for the constant n at the levels lv: only at no levels, as natArity in Check.Tc."
     match lv
-        [] -> natOpOf(n)
+        [] -> natOpOf(st, n)
         _ -> Option.None
 
 verify natOpAt
-    natOpAt(Check.Lits.name2("Nat", "add"), []) => Option.Some("add")
-    natOpAt(Check.Lits.name2("Nat", "add"), [Level.Zero]) => Option.None
+    natOpAt(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Check.Lits.name2("Nat", "add"), []) => Option.None
+    natOpAt(Check.Lits.sampleOps(), Check.Lits.name2("Nat", "add"), []) => Option.Some("add")
+    natOpAt(Check.Lits.sampleOps(), Check.Lits.name2("Nat", "add"), [Level.Zero]) => Option.None
 
 verify constStep
     constStep(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), fresh(), Check.Lits.name1("c"), []).c => Ctl.Stop("unknown constant")

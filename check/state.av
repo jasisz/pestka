@@ -257,6 +257,9 @@ record Env
     kompot: Int
     traps: Map<Int, List<Tuple<Name, Int>>>
     ids: Map<Name, Int>
+    nativeAt: Map<String, Int>
+    checkedNat: Bool
+    checkedBool: Bool
     natOther: Bool
     stringOther: Bool
 
@@ -288,7 +291,7 @@ decision PlacedConstants
 
 fn envEmpty() -> Env
     ? "The empty environment."
-    Env(byHash = {}, size = 0, qstated = [], held = {}, kompot = 0, traps = {}, ids = {}, natOther = false, stringOther = false)
+    Env(byHash = {}, size = 0, qstated = [], held = {}, kompot = 0, traps = {}, ids = {}, nativeAt = {}, checkedNat = false, checkedBool = false, natOther = false, stringOther = false)
 
 verify envEmpty
     envHas(envEmpty(), Core.Names.anon()) => false
@@ -387,7 +390,7 @@ fn envSet(env: Env, n: Name, c: Const) -> Env
     key = Core.Names.hashOf(n)
     at = env.size
     b = envBucket(env, key)
-    Env(byHash = Map.set(env.byHash, key, List.prepend(Placed(name = n, c = c, at = at), b)), size = at + 1, qstated = env.qstated, held = env.held, kompot = env.kompot, traps = env.traps, ids = env.ids, natOther = env.natOther, stringOther = env.stringOther)
+    Env(byHash = Map.set(env.byHash, key, List.prepend(Placed(name = n, c = c, at = at), b)), size = at + 1, qstated = env.qstated, held = env.held, kompot = env.kompot, traps = env.traps, ids = env.ids, nativeAt = env.nativeAt, checkedNat = env.checkedNat, checkedBool = env.checkedBool, natOther = env.natOther, stringOther = env.stringOther)
 
 verify envSet
     envHas(envSet(envSet(envEmpty(), Core.Names.str(Core.Names.anon(), "a"), Const.CAxiom(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), false)), Core.Names.str(Core.Names.anon(), "b"), Const.CAxiom(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), false)), Core.Names.str(Core.Names.anon(), "a")) => true
@@ -409,7 +412,7 @@ verify quotSeen
 
 fn quotMark(env: Env, n: Name) -> Env
     ? "Marks the name as stated by a quotient record."
-    Env(byHash = env.byHash, size = env.size, qstated = List.prepend(n, env.qstated), held = env.held, kompot = env.kompot, traps = env.traps, ids = env.ids, natOther = env.natOther, stringOther = env.stringOther)
+    Env(byHash = env.byHash, size = env.size, qstated = List.prepend(n, env.qstated), held = env.held, kompot = env.kompot, traps = env.traps, ids = env.ids, nativeAt = env.nativeAt, checkedNat = env.checkedNat, checkedBool = env.checkedBool, natOther = env.natOther, stringOther = env.stringOther)
 
 verify quotMark
     quotSeen(quotMark(envEmpty(), Core.Names.anon()), Core.Names.anon()) => true
@@ -474,6 +477,7 @@ record St
     shapes: Map<Core.Exprs.Key, Tuple<Expr, Shape>>
     hot: Map<Core.Exprs.Key, Tuple<Expr, Hot>>
     rules: Map<Core.Exprs.Key, Tuple<Expr, Hot>>
+    validating: Bool
     fuel: Int
     stop: Int
     ticks: Int
@@ -495,7 +499,7 @@ record RO
 
 fn fresh(env: Env, params: List<Name>, safety: Safety) -> St
     ? "A checker for one declaration: empty context and caches."
-    St(env = env, upTo = envSize(env), block = {}, lctx = Locals.NoLocals, next = 0, topLevel = 0, vars = Core.Cache.empty(), params = params, checkParams = true, safety = safety, eager = false, inferCache = Core.Cache.empty(), checkCache = Core.Cache.empty(), whnfCache = Core.Cache.empty(), whnfOld = Core.Cache.empty(), whnfWeight = 0, whnfStores = 0, whnfDear = Core.Cache.empty(), whnfDearOld = Core.Cache.empty(), dearWeight = 0, genSize = 0, genHits = 0, genStart = 0, lostNew = {}, lostOld = {}, lostHits = 0, depth = 0, evaluating = false, held = Core.Cache.empty(), coreCache = Core.Cache.empty(), stepCache = Core.Cache.empty(), eqOk = Core.Cache.empty(), eqFail = Core.Cache.empty(), eqNo = Core.Cache.empty(), unfoldCache = Core.Cache.empty(), levelTypes = Core.Cache.empty(), closed = Core.Cache.empty(), open = 0, opened = Option.None, limits = limitsOf(65536, Memory.Fast), kinds = [], kindCounts = {}, kindsOpen = 0, paramsTag = paramsTagOf(params), shapes = {}, hot = {}, rules = {}, fuel = -1, stop = -1, ticks = 0, probeDebts = {}, probeMarks = {}, kompot = Kompot.Off)
+    St(env = env, upTo = envSize(env), block = {}, lctx = Locals.NoLocals, next = 0, topLevel = 0, vars = Core.Cache.empty(), params = params, checkParams = true, safety = safety, eager = false, inferCache = Core.Cache.empty(), checkCache = Core.Cache.empty(), whnfCache = Core.Cache.empty(), whnfOld = Core.Cache.empty(), whnfWeight = 0, whnfStores = 0, whnfDear = Core.Cache.empty(), whnfDearOld = Core.Cache.empty(), dearWeight = 0, genSize = 0, genHits = 0, genStart = 0, lostNew = {}, lostOld = {}, lostHits = 0, depth = 0, evaluating = false, held = Core.Cache.empty(), coreCache = Core.Cache.empty(), stepCache = Core.Cache.empty(), eqOk = Core.Cache.empty(), eqFail = Core.Cache.empty(), eqNo = Core.Cache.empty(), unfoldCache = Core.Cache.empty(), levelTypes = Core.Cache.empty(), closed = Core.Cache.empty(), open = 0, opened = Option.None, limits = limitsOf(65536, Memory.Fast), kinds = [], kindCounts = {}, kindsOpen = 0, paramsTag = paramsTagOf(params), shapes = {}, hot = {}, rules = {}, validating = false, fuel = -1, stop = -1, ticks = 0, probeDebts = {}, probeMarks = {}, kompot = Kompot.Off)
 
 verify fresh
     fresh(envEmpty(), [], Safety.Safe).next => 0
@@ -1098,7 +1102,7 @@ verify unrecordedValue
     unrecordedValue(Const.CDefn(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), seal(Core.Exprs.bvar(1)), sealHints(Hints.Opaque), Safety.Safe, false)) => Option.Some(Core.Exprs.bvar(1))
 
 fn admitValue(c: Const) -> Option<Expr>
-    ? "A definition's value read while the environment is built, which is no declaration's check (ValuesSealed): whether it reaches a recursor, found once as a definition enters (Check.Tc.reachesRecursor)."
+    ? "A definition's value read while the environment is built, which is no declaration's check (ValuesSealed): for reachability and for NativeAfterEquations, before adding the definition."
     unrecordedValue(c)
 
 verify admitValue

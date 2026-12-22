@@ -44,10 +44,9 @@ fn checkHeld(decls: List<Decl>, workers: Int, memory: Memory, placed: Bool, alwa
         true -> Check.Decl.checkHeld(decls, workers, memory, placed, always, say)
         false -> queuedPlan(Check.Decl.planned(decls, workers, memory, placed, always, say), workers, placed)
 
-fn checkKompot(decls: List<Decl>, workers: Int, memory: Memory, placed: Bool, always: Bool, say: Bool, mode: Int, skip: Map<Int, Bool>, traps: Map<Int, List<Tuple<Name, Int>>>, ids: Map<Name, Int>) -> Check.Decl.Checking
+fn checkKompot(p: Check.Decl.Plan, workers: Int, placed: Bool, mode: Int, skip: Map<Int, Bool>, traps: Map<Int, List<Tuple<Name, Int>>>, ids: Map<Name, Int>) -> Check.Decl.Checking
     ? "A check with Kompot on, always from the queue, on one worker too (DeclarationsAlone in Check.Decl): mode 1 --brew, 2 --drink; the declarations at the positions skip holds, carried, are not checked, and those traps holds are checked with their trap (KompotInTheEnvironment in Check.State); with --brew ids numbers the constants for the traces (TracesPackedWhenAccepted). The building's failure, if any, is held first beside the workers' answers, so that main can name the declaration that failed."
     ! [Console.error, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
-    p = Check.Decl.planned(decls, workers, memory, placed, always, say)
     env = Check.State.envKompotSet(p.admitted.run.env, mode, traps, ids)
     c = Check.Decl.checkingOf(p, queued(env, Check.Decl.runsWithout(p.runs, skip, []), Int.max(workers, 1), placed, p.lits))
     Check.Decl.Checking.update(c, held = List.prepend(Check.Decl.tally(p.admitted.failure, p.admitted.at, 0), c.held))

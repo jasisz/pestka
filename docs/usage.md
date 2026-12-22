@@ -64,6 +64,7 @@ Compiled to Rust, which is the build meant for large inputs:
 bin/build                  # aver compile + cargo build --release into .build/
 bin/build-pgo TRAIN.ndjson # the same, guided by a profile of checking TRAIN
 .build/target/release/main [--high-memory] FILE.susz [WORKERS]  # or FILE.ndjson
+.build/target/release/main --nat-ops FILE [WORKERS]  # list the native Nat operations
 .build/target/release/main --only NAME[,NAME...] FILE.susz [WORKERS]
                            # check only some declarations, by the file's INDEX
 .build/target/release/main --brew K FILE.susz [WORKERS]   # check, and write the Kompot file K
@@ -130,6 +131,18 @@ reader allows it on, however small, so that `tests/run.sh` and
 
 The VM is far slower on large files; use it for `verify` and small inputs.
 
+### Native Nat operations
+
+Run `--nat-ops FILE [WORKERS]` on its own with a Susz or ndjson file.
+The output lists the operations whose definitions passed the equation
+checks, for example `native Nat 2/14 add mul`. An absent definition and
+one that needs ordinary unfolding both count as missing.
+
+This diagnostic reads the input and builds the environment through the
+last candidate. It skips the deferred checks, so even a successful run
+gives no verdict on the file. For large libraries, use a Susz slice
+rooted at the operations of interest.
+
 ### Kompot
 
 `--brew K` and `--drink K` (README, [Checking again with
@@ -141,9 +154,10 @@ used (decision `DeclarationsAlone` in `check/decl.av`). The Kompot files
 are written and read by the host binding in `kompot-host/`, with the susz
 crate (capability `Kompot`, `kompot.av`); a plain run never reaches it.
 
-- The Kompot file names this build (the executable's SHA-256), Pestka's
-  version and the memory mode: `--drink` declines a file brewed by another
-  build or in another memory mode.
+- The Kompot file records this build (the executable's SHA-256), Pestka's
+  version, the memory mode and the set of native Nat operations.
+  A change in any of these makes `--drink` decline the file, even with
+  `--kompot-sample 0`. Run a full check to start a new Kompot file.
 - `--brew` writes K after the check, rejections included. It writes
   nothing when the file cannot be read, when a pinned file changed during
   the run (a decline), or when the check failed for Kompot's sake (a

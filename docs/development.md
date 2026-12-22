@@ -77,7 +77,8 @@ aver proof check/lits.av --module-root . --backend aver --check-json
   caches), `Check.Tc` (inference, weak head normal form, definitional
   equality), `Check.Decl` (adding declarations), `Check.Induct`,
   `Check.Recursor`, `Check.Nested`, `Check.IndAdd` (inductive blocks),
-  `Check.Quot`, `Check.Lits` (Nat and String literals).
+  `Check.Quot`, `Check.Lits` (Nat and String literals), `Check.NatOps`
+  (checking the equations for native Nat arithmetic).
 - `bin/` — `build`, and `capped` (kills a run above a memory or time cap;
   macOS does not enforce `ulimit -v`).
 - `proto/` — scouting prototypes used for early measurements. Not part of the

@@ -1,0 +1,706 @@
+module NatOps
+    intent =
+        "Which literal operations this file justifies. A candidate is still"
+        "outside the environment. Compare its body on fresh variables with"
+        "the recursion equations, using only operations admitted earlier."
+    exposes [consider, summary]
+    depends [Core.Names, Core.Levels, Core.Exprs, Core.Apps, Core.Decls, Check.State, Check.Lits, Check.Tc]
+    effects []
+
+decision NativeAfterEquations
+    date = "2026-12-22"
+    reason =
+        "A file can give Nat.add any meaning. Even the right type leaves"
+        "room for a constant function. Before adding a safe definition,"
+        "check it and its equations in the prefix, as in Gruszka. An"
+        "equation stands for all inputs because its variables are fresh."
+        "Use names, never namesAt, also for the proofs and loop variables."
+        "They live until the whole attempt ends, including both branches"
+        "of a test and any arguments captured at entry to the loop."
+        "Only the place of a successful definition survives. A worker"
+        "compares that place with the cut of its own declaration. The"
+        "ordinary check still runs whatever the attempt found."
+        "An earlier helper may be ill typed. Give the check and all the"
+        "equations one stop, counting beta steps and limiting large"
+        "literal computations, with no separate rule"
+        "derivations. A failure, a missing proof block, a hand-up or an"
+        "exhausted budget leaves the definition to ordinary unfolding."
+    chosen = "NativeAfterEquations"
+    rejected = ["ArithmeticByName", "LibraryFingerprints"]
+    impacts = [consider, validate, variable, equations, division, pairLoop]
+
+nat: Expr = Core.Exprs.cnst(Check.Lits.nat, [])
+boolean: Expr = Core.Exprs.cnst(Check.Lits.name1("Bool"), [])
+zero: Expr = Core.Exprs.natLit(0)
+one: Expr = Core.Exprs.natLit(1)
+two: Expr = Core.Exprs.natLit(2)
+
+fn summary(env: Env) -> String
+    ? "The set of admitted operations in a fixed order, for diagnostics and Kompot."
+    ops = enabled(Check.Lits.natOps, env.nativeAt, [])
+    String.join(List.prepend("native Nat {List.len(ops)}/{List.len(Check.Lits.natOps)}", ops), " ")
+
+verify summary
+    summary(Check.Lits.sampleOps().env) => "native Nat 5/14 add mul div beq land"
+
+fn enabled(ops: List<String>, at: Map<String, Int>, acc: List<String>) -> List<String>
+    ? "Those of ops admitted, keeping their order."
+    match ops
+        [] -> List.reverse(acc)
+        [op, ..rest] -> match Map.has(at, op)
+            true -> enabled(rest, at, List.prepend(op, acc))
+            false -> enabled(rest, at, acc)
+
+verify enabled
+    enabled(["add"], {}, []) => []
+
+fn consider(env: Env, h: Head, c: Const) -> Env
+    ? "Just before a safe definition enters, try its body once. No part of the temporary checker goes into a worker."
+    match h.name
+        Name.Str(Name.Str(Name.Anon, "Nat", _), op, _) -> match c
+            Const.CDefn(_, _, _, Safety.Safe, _) -> match eligible(env, h, op)
+                true -> tryBody(env, h.ty, op, Check.State.admitValue(c))
+                false -> env
+            _ -> env
+        _ -> env
+
+verify consider
+    consider(Check.State.envEmpty(), Head(name = Check.Lits.name2("Nat", "add"), params = [], ty = nat), Const.CAxiom(Head(name = Check.Lits.name2("Nat", "add"), params = [], ty = nat), false)).nativeAt => {}
+
+fn tryBody(env: Env, ty: Expr, op: String, value: Option<Expr>) -> Env
+    ? "One bounded attempt for the type, body and equations together."
+    match value
+        Option.None -> env
+        Option.Some(v) -> match validate(St.update(Check.State.fresh(env, [], Safety.Safe), validating = true, stop = 32768), ty, v, op)
+            Result.Ok(_) -> Env.update(env, nativeAt = Map.set(env.nativeAt, op, env.size))
+            Result.Err(_) -> env
+
+verify tryBody
+    tryBody(Check.Tc.natSt().env, binaryType(), "add", Option.Some(alwaysZero())).nativeAt => {}
+
+fn binaryType() -> Expr
+    ? "Nat to Nat to Nat, for examples."
+    Core.Exprs.pi(Core.Names.anon(), nat, Core.Exprs.pi(Core.Names.anon(), nat, nat, Binder.Default), Binder.Default)
+
+verify binaryType
+    binaryType() == nat => false
+
+fn comparison(op: String) -> Bool
+    ? "The two operations returning Bool."
+    Bool.or(op == "beq", op == "ble")
+
+verify comparison
+    comparison("beq") => true
+    comparison("add") => false
+
+fn eligible(env: Env, h: Head, op: String) -> Bool
+    ? "No levels and exactly two Nat arguments. The required blocks have already been checked."
+    match Bool.and(env.checkedNat, Bool.and(List.len(h.params) == 0, Check.Lits.isNatOp(op)))
+        false -> false
+        true -> match h.ty
+            Expr.Pi(_, a, Expr.Pi(_, b, c)) -> match Bool.and(a == nat, b == nat)
+                false -> false
+                true -> match comparison(op)
+                    true -> Bool.and(env.checkedBool, c == boolean)
+                    false -> c == nat
+            _ -> false
+
+verify eligible
+    eligible(Env.update(Check.State.envEmpty(), checkedNat = true), Head(name = Check.Lits.name2("Nat", "add"), params = [], ty = binaryType()), "add") => true
+    eligible(Env.update(Check.State.envEmpty(), checkedNat = true), Head(name = Check.Lits.name2("Nat", "add"), params = [Core.Names.anon()], ty = binaryType()), "add") => false
+    eligible(Check.State.envEmpty(), Head(name = Check.Lits.name2("Nat", "mul"), params = [], ty = nat), "mul") => false
+
+fn missed() -> Fail
+    ? "No shortcut. Only the ordinary checker can reject the declaration."
+    Fail.Reject("native equation not established")
+
+verify missed
+    missed() => Fail.Reject("native equation not established")
+
+fn require(r: RB) -> Result<St, Fail>
+    ? "Continue only on a successful comparison."
+    match r.b
+        true -> Result.Ok(r.st)
+        false -> Result.Err(missed())
+
+verify require
+    require(RB(st = Check.Tc.natSt(), b = false)) => Result.Err(missed())
+
+fn equal(st: St, a: Expr, b: Expr) -> Result<St, Fail>
+    ? "Require definitional equality in the current prefix."
+    require(Check.Tc.isDefEq(st, a, b)?)
+
+verify equal
+    equal(Check.Tc.natSt(), zero, one) => Result.Err(missed())
+
+fn variable(st: St, t: Expr) -> RE
+    ? "A variable of type t, distinct from every variable used before or later in this attempt."
+    Check.State.names(st, Core.Names.anon(), t, Option.None, Binder.Default)
+
+verify variable
+    variable(variable(Check.Tc.natSt(), nat).st, nat).e == variable(Check.Tc.natSt(), nat).e => false
+
+fn succ(x: Expr) -> Expr
+    ? "The checked successor constructor."
+    Core.Exprs.app(Core.Exprs.cnst(Check.Lits.natSucc, []), x)
+
+verify succ
+    succ(zero) => Check.Lits.natLitToCtor(1)
+
+fn call(f: Expr, x: Expr, y: Expr) -> Expr
+    ? "Two arguments in order."
+    Core.Exprs.app(Core.Exprs.app(f, x), y)
+
+verify call
+    Core.Apps.argsOf(call(nat, one, two)) => [one, two]
+
+fn earlier(st: St, op: String, x: Expr, y: Expr) -> Result<Expr, Fail>
+    ? "Every operation used in an equation must itself have passed its equations."
+    match Check.Lits.native(st, op)
+        true -> Result.Ok(call(Core.Exprs.cnst(Check.Lits.name2("Nat", op), []), x, y))
+        false -> Result.Err(missed())
+
+verify earlier
+    earlier(Check.Tc.natSt(), "add", one, two) => Result.Err(missed())
+
+fn validate(st: St, ty: Expr, f: Expr, op: String) -> Result<St, Fail>
+    ? "Check the declaration, then the open equations with the same budget."
+    t = Check.Tc.check(st, ty)?
+    s = Check.Tc.ensureSort(t.st, t.e)?
+    checked = require(Check.Tc.valueFits(s.st, f, ty)?)?
+    x = variable(checked, nat)
+    y = variable(x.st, nat)
+    equations(y.st, op, f, x.e, y.e, call(f, x.e, y.e))
+
+verify validate
+    validate(Check.Tc.natSt(), binaryType(), alwaysZero(), "add") => Result.Err(missed())
+
+fn equations(st: St, op: String, f: Expr, x: Expr, y: Expr, prev: Expr) -> Result<St, Fail>
+    ? "Induct on the second argument, split both arguments for a comparison, or check a loop with decreasing fuel."
+    match op
+        "beq" -> compareCases(st, f, x, y, prev, false)
+        "ble" -> compareCases(st, f, x, y, prev, true)
+        "add" -> induction(st, f, x, y, x, succ(prev))
+        "sub" -> subtraction(st, f, x, y, prev)
+        "mul" -> induction(st, f, x, y, zero, earlier(st, "add", prev, x)?)
+        "pow" -> induction(st, f, x, y, one, earlier(st, "mul", prev, x)?)
+        "shiftLeft" -> induction(st, f, x, y, x, call(f, earlier(st, "mul", two, x)?, y))
+        "shiftRight" -> induction(st, f, x, y, x, earlier(st, "div", prev, two)?)
+        "div" -> division(st, f, x, succ(y), false)
+        "mod" -> division(st, f, x, succ(y), true)
+        "gcd" -> pairLoop(st, prev, x, y, Option.None)
+        "land" -> bitwise(st, prev, x, y, op)
+        "lor" -> bitwise(st, prev, x, y, op)
+        "xor" -> bitwise(st, prev, x, y, op)
+        _ -> Result.Err(missed())
+
+verify equations
+    equations(Check.Tc.natSt(), "mul", zero, one, one, zero) => Result.Err(missed())
+
+fn alwaysZero() -> Expr
+    ? "A candidate with the right type but only one result, for examples."
+    Core.Exprs.lam(Core.Names.anon(), nat, Core.Exprs.lam(Core.Names.anon(), nat, zero, Binder.Default), Binder.Default)
+
+verify alwaysZero
+    Core.Apps.numArgs(alwaysZero()) => 0
+
+fn induction(st: St, f: Expr, x: Expr, y: Expr, base: Expr, step: Expr) -> Result<St, Fail>
+    ? "F x 0 and F x (succ y)."
+    s = equal(st, call(f, x, zero), base)?
+    equal(s, call(f, x, succ(y)), step)
+
+verify induction
+    induction(Check.Tc.natSt(), alwaysZero(), one, two, one, zero) => Result.Err(missed())
+
+fn subtraction(st: St, f: Expr, x: Expr, y: Expr, prev: Expr) -> Result<St, Fail>
+    ? "F z 1 must itself be predecessor on both constructors."
+    a = equal(st, call(f, zero, one), zero)?
+    b = equal(a, call(f, succ(x), one), x)?
+    induction(b, f, x, y, x, call(f, prev, one))
+
+verify subtraction
+    subtraction(Check.Tc.natSt(), alwaysZero(), one, two, zero) => Result.Err(missed())
+
+fn compareCases(st: St, f: Expr, x: Expr, y: Expr, prev: Expr, le: Bool) -> Result<St, Fail>
+    ? "The zero cases differ only at zero against a successor."
+    a = equal(st, call(f, zero, zero), Check.Lits.boolExpr(true))?
+    b = equal(a, call(f, zero, succ(y)), Check.Lits.boolExpr(le))?
+    c = equal(b, call(f, succ(x), zero), Check.Lits.boolExpr(false))?
+    equal(c, call(f, succ(x), succ(y)), prev)
+
+verify compareCases
+    compareCases(Check.Tc.natSt(), alwaysZero(), one, two, zero, true) == Result.Ok(Check.Tc.natSt()) => false
+
+fn hasType(st: St, e: Expr, ty: Expr) -> Result<RB, Fail>
+    ? "Compare the inferred type with ty. Applications built here have their domains checked separately."
+    got = Check.Tc.inferType(st, e)?
+    Check.Tc.isDefEq(got.st, got.e, ty)
+
+verify hasType
+    Result.withDefault(hasType(Check.Tc.natSt(), one, nat), RB(st = Check.Tc.natSt(), b = false)).b => true
+
+fn domain(st: St, f: Expr) -> Result<RE, Fail>
+    ? "The next domain, after all preceding arguments have been supplied."
+    ty = Check.Tc.inferType(st, f)?
+    w = Check.Tc.whnf(ty.st, ty.e)?
+    match w.e
+        Expr.Pi(_, d, _) -> Result.Ok(RE(st = w.st, e = d))
+        _ -> Result.Err(missed())
+
+verify domain
+    domain(Check.Tc.natSt(), one) => Result.Err(missed())
+
+fn applied(st: St, f: Expr, args: List<Expr>) -> Result<RE, Fail>
+    ? "Check each domain as the arguments of a function from the file vary."
+    match args
+        [] -> Result.Ok(RE(st = st, e = f))
+        [a, ..rest] -> checkedArg(domain(st, f)?, f, a, rest)
+
+fn checkedArg(d: RE, f: Expr, a: Expr, rest: List<Expr>) -> Result<RE, Fail>
+    ? "Apply one argument of the required type and continue down the telescope."
+    s = require(hasType(d.st, a, d.e)?)?
+    applied(s, Core.Exprs.app(f, a), rest)
+
+verify checkedArg
+    checkedArg(RE(st = Check.Tc.natSt(), e = zero), alwaysZero(), zero, []) => Result.Err(missed())
+
+verify applied
+    applied(Check.Tc.natSt(), one, [one]) => Result.Err(missed())
+
+fn withProof(st: St, f: Expr) -> Result<RE, Fail>
+    ? "Only a proof may be replaced by a fresh variable at the specialized domain."
+    d = domain(st, f)?
+    p = variable(require(Check.Tc.isProp(d.st, d.e)?)?, d.e)
+    Result.Ok(RE(st = p.st, e = Core.Exprs.app(f, p.e)))
+
+verify withProof
+    withProof(Check.Tc.natSt(), one) => Result.Err(missed())
+
+record Call
+    st: St
+    head: Expr
+    args: List<Expr>
+
+fn findCall(st: St, e: Expr, arity: Int, fuel: Bool) -> Result<Call, Fail>
+    ? "Search only along head reduction. Arity and the type of the fuel locate a call, whose behavior still needs checking."
+    w = Check.Tc.whnfCoreM(Check.Tc.tick(st)?, e, false, false)?
+    f = Core.Apps.fnOf(w.e)
+    match f
+        Expr.Const(_, n, _) -> match Bool.and(Check.State.declared(w.st, n), Core.Apps.numArgs(w.e) == arity)
+            true -> candidate(w, f, Core.Apps.argsOf(w.e), arity, fuel)
+            false -> further(w, arity, fuel)
+        _ -> Result.Err(missed())
+
+fn candidate(w: RE, f: Expr, args: List<Expr>, arity: Int, fuel: Bool) -> Result<Call, Fail>
+    ? "A loop ends with fuel, state and proof. A wrapper has no such condition."
+    match fuel
+        false -> Result.Ok(Call(st = w.st, head = f, args = args))
+        true -> match List.drop(args, arity - 3)
+            [k, _, _] -> matchFuel(hasType(w.st, k, nat)?, w.e, f, args, arity)
+            _ -> Result.Err(missed())
+
+verify candidate
+    candidate(RE(st = Check.Tc.natSt(), e = zero), zero, [one, two], 3, true) => Result.Err(missed())
+
+fn matchFuel(r: RB, e: Expr, f: Expr, args: List<Expr>, arity: Int) -> Result<Call, Fail>
+    ? "Skip a call of the right arity with a different fuel type."
+    match r.b
+        true -> Result.Ok(Call(st = r.st, head = f, args = args))
+        false -> further(RE(st = r.st, e = e), arity, true)
+
+verify matchFuel
+    matchFuel(RB(st = Check.Tc.natSt(), b = false), zero, one, [two], 3) => Result.Err(missed())
+
+fn further(w: RE, arity: Int, fuel: Bool) -> Result<Call, Fail>
+    ? "One delta step, then look again."
+    u = Check.Tc.unfoldDefinition(w.st, w.e)?
+    match u.o
+        Option.None -> Result.Err(missed())
+        Option.Some(e) -> findCall(u.st, e, arity, fuel)
+
+verify further
+    further(RE(st = Check.Tc.natSt(), e = zero), 3, false) => Result.Err(missed())
+
+verify findCall
+    findCall(Check.Tc.natSt(), zero, 3, false) => Result.Err(missed())
+
+fn loopCall(st: St, g: Expr, k: Expr, state: Expr) -> Result<RE, Fail>
+    ? "G fuel state h with a proof whose type may depend on both arguments."
+    f = applied(st, g, [k, state])?
+    v = withProof(f.st, f.e)?
+    s = require(hasType(v.st, v.e, nat)?)?
+    Result.Ok(RE(st = s, e = v.e))
+
+verify loopCall
+    loopCall(Check.Tc.natSt(), one, one, two) => Result.Err(missed())
+
+type Test
+    Comparison(Expr)
+    Bits(Expr, Expr, Expr)
+
+record Elim
+    fnHead: Expr
+    major: Expr
+    proof: Bool
+
+record Cases
+    st: St
+    no: Expr
+    yes: Expr
+
+fn split(st: St, e: Expr, test: Test) -> Result<Cases, Fail>
+    ? "Follow major premises to the requested Boolean, then replay those same eliminations on false and true."
+    r = descend(st, e, test, [])?
+    ty = Check.Tc.inferType(r.st, e)?
+    a = require(hasType(ty.st, r.no, ty.e)?)?
+    b = require(hasType(a, r.yes, ty.e)?)?
+    Result.Ok(Cases(st = b, no = r.no, yes = r.yes))
+
+verify split
+    split(Check.Tc.natSt(), one, Test.Comparison(zero)) => Result.Err(missed())
+
+fn descend(st: St, e: Expr, test: Test, path: List<Elim>) -> Result<Cases, Fail>
+    ? "Only a stuck eliminator with no indices. An occurrence under a minor premise cannot justify a split."
+    w = Check.Tc.whnf(Check.Tc.tick(st)?, e)?
+    f = Core.Apps.fnOf(w.e)
+    match f
+        Expr.Const(_, n, _) -> match Check.State.lookup(w.st, n)
+            Option.Some(Const.CRec(rv)) -> match rv.numIndices == 0
+                true -> eliminator(w.st, f, Core.Apps.argsOf(w.e), rv.numParams + rv.numMotives + rv.numMinors, test, path)
+                false -> Result.Err(missed())
+            _ -> Result.Err(missed())
+        _ -> Result.Err(missed())
+
+verify descend
+    descend(Check.Tc.natSt(), zero, Test.Comparison(one), []) => Result.Err(missed())
+
+fn eliminator(st: St, f: Expr, args: List<Expr>, pos: Int, test: Test, path: List<Elim>) -> Result<Cases, Fail>
+    ? "At most one argument after the major. Its type must be a proposition before and after the split."
+    match List.drop(args, pos)
+        [major] -> follow(st, Elim(fnHead = Core.Apps.mkApps(f, List.take(args, pos)), major = major, proof = false), test, path)
+        [major, _] -> follow(st, Elim(fnHead = Core.Apps.mkApps(f, List.take(args, pos)), major = major, proof = true), test, path)
+        _ -> Result.Err(missed())
+
+verify eliminator
+    eliminator(Check.Tc.natSt(), zero, [one, one, one], 0, Test.Comparison(one), []) => Result.Err(missed())
+
+fn follow(st: St, el: Elim, test: Test, path: List<Elim>) -> Result<Cases, Fail>
+    ? "Keep the path in the order in which the constructors will pass through it."
+    found = matchesTest(st, el.major, test)?
+    rest = List.prepend(el, path)
+    match found.b
+        true -> replay(Cases(st = found.st, no = Check.Lits.boolExpr(false), yes = Check.Lits.boolExpr(true)), rest)
+        false -> descend(found.st, el.major, test, rest)
+
+verify follow
+    follow(Check.Tc.natSt(), Elim(fnHead = zero, major = one, proof = false), Test.Comparison(zero), []) == Result.Ok(Cases(st = Check.Tc.natSt(), no = zero, yes = one)) => false
+
+fn matchesTest(st: St, e: Expr, test: Test) -> Result<RB, Fail>
+    ? "Either the exact comparison or the variable Boolean operation on both parity bits."
+    b = hasType(st, e, boolean)?
+    match b.b
+        false -> Result.Ok(b)
+        true -> match test
+            Test.Comparison(want) -> Check.Tc.isDefEq(b.st, e, want)
+            Test.Bits(op, a, c) -> bitsMatch(Check.Tc.whnf(b.st, e)?, op, a, c)
+
+verify matchesTest
+    matchesTest(Check.Tc.natSt(), zero, Test.Comparison(zero)) == Result.Ok(RB(st = Check.Tc.natSt(), b = true)) => false
+
+fn bitsMatch(w: RE, op: Expr, a: Expr, b: Expr) -> Result<RB, Fail>
+    ? "The head must be the same fresh variable, with exactly these two bits."
+    match w.e
+        Expr.App(_, Expr.App(_, f, l), r) -> match f == op
+            false -> Result.Ok(RB(st = w.st, b = false))
+            true -> Result.Ok(RB(st = parity(parity(w.st, l, a)?, r, b)?, b = true))
+        _ -> Result.Ok(RB(st = w.st, b = false))
+
+verify bitsMatch
+    bitsMatch(RE(st = Check.Tc.natSt(), e = zero), one, zero, one) => Result.Ok(RB(st = Check.Tc.natSt(), b = false))
+
+fn parity(st: St, e: Expr, want: Expr) -> Result<St, Fail>
+    ? "Older definitions decide equality through a recursor. Its two outcomes must give back the bit unchanged."
+    r = Check.Tc.isDefEq(st, e, want)?
+    match r.b
+        true -> Result.Ok(r.st)
+        false -> outcomes(split(r.st, e, Test.Comparison(want))?, Check.Lits.boolExpr(false), Check.Lits.boolExpr(true))
+
+verify parity
+    parity(Check.Tc.natSt(), one, one) => Result.Ok(Check.Tc.natSt())
+
+fn outcomes(r: Cases, no: Expr, yes: Expr) -> Result<St, Fail>
+    ? "Require both outcomes in order."
+    equal(equal(r.st, r.no, no)?, r.yes, yes)
+
+verify outcomes
+    outcomes(Cases(st = Check.Tc.natSt(), no = one, yes = zero), zero, one) => Result.Err(missed())
+
+fn replay(r: Cases, path: List<Elim>) -> Result<Cases, Fail>
+    ? "Each result is checked at the next eliminator's domain before it can become the new major."
+    match path
+        [] -> Result.Ok(r)
+        [el, ..rest] -> replayStep(r, el, rest)
+
+verify replay
+    replay(Cases(st = Check.Tc.natSt(), no = zero, yes = one), []) => Result.Ok(Cases(st = Check.Tc.natSt(), no = zero, yes = one))
+
+fn replayStep(r: Cases, el: Elim, rest: List<Elim>) -> Result<Cases, Fail>
+    ? "Keep the variables from the first branch alive while checking the second."
+    d = domain(r.st, el.fnHead)?
+    s = originalProof(d.st, el)?
+    a = branch(s, el, d.e, r.no)?
+    b = branch(a.st, el, d.e, r.yes)?
+    replay(Cases(st = b.st, no = a.e, yes = b.e), rest)
+
+verify replayStep
+    replayStep(Cases(st = Check.Tc.natSt(), no = zero, yes = one), Elim(fnHead = zero, major = one, proof = false), []) => Result.Err(missed())
+
+fn originalProof(st: St, el: Elim) -> Result<St, Fail>
+    ? "When there was a trailing argument, check that it really was a proof."
+    match el.proof
+        false -> Result.Ok(st)
+        true -> proofDomain(domain(st, Core.Exprs.app(el.fnHead, el.major))?)
+
+verify originalProof
+    originalProof(Check.Tc.natSt(), Elim(fnHead = zero, major = one, proof = false)) => Result.Ok(Check.Tc.natSt())
+
+fn proofDomain(d: RE) -> Result<St, Fail>
+    ? "The specialized domain is a proposition."
+    require(Check.Tc.isProp(d.st, d.e)?)
+
+verify proofDomain
+    proofDomain(RE(st = Check.Tc.natSt(), e = nat)) => Result.Err(missed())
+
+fn branch(st: St, el: Elim, ty: Expr, v: Expr) -> Result<RE, Fail>
+    ? "Use the same constructor, rebuilding a proof field if its proposition has changed."
+    ok = hasType(st, v, ty)?
+    c = constructorAt(ok, v, ty)?
+    b = applied(c.st, el.fnHead, [c.e])?
+    match el.proof
+        false -> Result.Ok(b)
+        true -> withProof(b.st, b.e)
+
+verify branch
+    branch(Check.Tc.natSt(), Elim(fnHead = zero, major = one, proof = false), nat, one) => Result.Err(missed())
+
+fn constructorAt(ok: RB, v: Expr, ty: Expr) -> Result<RE, Fail>
+    ? "A decision about a specialized index may need to be transported back to the original index."
+    match ok.b
+        true -> Result.Ok(RE(st = ok.st, e = v))
+        false -> proofCtor(Check.Tc.whnf(ok.st, v)?, ty)
+
+verify constructorAt
+    constructorAt(RB(st = Check.Tc.natSt(), b = true), zero, nat) => Result.Ok(RE(st = Check.Tc.natSt(), e = zero))
+
+fn proofCtor(w: RE, ty: Expr) -> Result<RE, Fail>
+    ? "Only the tag of a constructor with a single proposition parameter and a single proof field can be transported."
+    f = Core.Apps.fnOf(w.e)
+    match f
+        Expr.Const(_, n, _) -> match Check.State.lookup(w.st, n)
+            Option.Some(Const.CCtor(c)) -> match Bool.and(c.numParams == 1, c.numFields == 1)
+                true -> rebuild(Check.Tc.whnf(w.st, ty)?, c.induct, f, Core.Apps.argsOf(w.e))
+                false -> Result.Err(missed())
+            _ -> Result.Err(missed())
+        _ -> Result.Err(missed())
+
+verify proofCtor
+    proofCtor(RE(st = Check.Tc.natSt(), e = zero), nat) => Result.Err(missed())
+
+fn rebuild(t: RE, induct: Name, f: Expr, args: List<Expr>) -> Result<RE, Fail>
+    ? "The same family at one proposition parameter. Check both propositions and the old and new proof fields."
+    match t.e
+        Expr.App(_, Expr.Const(_, n, _), p) -> match n == induct
+            true -> match args
+                [q, h] -> rebuilt(t.st, f, p, q, h)
+                _ -> Result.Err(missed())
+            false -> Result.Err(missed())
+        _ -> Result.Err(missed())
+
+verify rebuild
+    rebuild(RE(st = Check.Tc.natSt(), e = zero), Check.Lits.nat, zero, []) => Result.Err(missed())
+
+fn rebuilt(st: St, f: Expr, p: Expr, q: Expr, h: Expr) -> Result<RE, Fail>
+    ? "Reapply the constructor to the old parameter and a new proof."
+    a = require(Check.Tc.isProp(st, p)?)?
+    b = require(Check.Tc.isProp(a, q)?)?
+    c = proofDomain(Check.Tc.inferType(b, h)?)?
+    d = applied(c, f, [p])?
+    withProof(d.st, d.e)
+
+verify rebuilt
+    rebuilt(Check.Tc.natSt(), zero, nat, nat, one) => Result.Err(missed())
+
+fn division(st: St, f: Expr, x: Expr, y: Expr, rem: Bool) -> Result<St, Fail>
+    ? "y is a successor. Check zero divisors separately. Modulo also peels the zero dividend and the first comparison."
+    match rem
+        false -> divLoop(equal(st, call(f, x, zero), zero)?, call(f, x, y), x, y, false)
+        true -> remainder(st, f, y, succ(x))
+
+verify division
+    division(Check.Tc.natSt(), alwaysZero(), one, two, false) => Result.Err(missed())
+
+fn remainder(st: St, f: Expr, y: Expr, sx: Expr) -> Result<St, Fail>
+    ? "A small dividend is its own remainder. Otherwise the loop starts at the dividend."
+    a = equal(st, call(f, zero, zero), zero)?
+    b = equal(a, call(f, zero, y), zero)?
+    c = equal(b, call(f, sx, zero), sx)?
+    test = earlier(c, "ble", y, sx)?
+    r = split(c, call(f, sx, y), Test.Comparison(test))?
+    divLoop(equal(r.st, r.no, sx)?, r.yes, sx, y, true)
+
+verify remainder
+    remainder(Check.Tc.natSt(), alwaysZero(), two, two) => Result.Err(missed())
+
+fn divLoop(st: St, entry: Expr, start: Expr, y: Expr, rem: Bool) -> Result<St, Fail>
+    ? "The dividend is less than the initial fuel. In a taken step y is positive and at most n, so n - y stays below the remaining fuel."
+    h = findCall(st, entry, 5, true)?
+    g = applied(h.st, h.head, List.take(h.args, 2))?
+    initial = loopCall(g.st, g.e, succ(start), start)?
+    k = variable(equal(initial.st, entry, initial.e)?, nat)
+    n = variable(k.st, nat)
+    step = loopCall(n.st, g.e, succ(k.e), n.e)?
+    test = earlier(step.st, "ble", y, n.e)?
+    r = split(step.st, step.e, Test.Comparison(test))?
+    next = earlier(r.st, "sub", n.e, y)?
+    rec = loopCall(r.st, g.e, k.e, next)?
+    match rem
+        true -> outcomes(Cases.update(r, st = rec.st), n.e, rec.e)
+        false -> outcomes(Cases.update(r, st = rec.st), zero, succ(rec.e))
+
+verify divLoop
+    divLoop(Check.Tc.natSt(), zero, one, two, true) => Result.Err(missed())
+
+fn bitwise(st: St, v: Expr, x: Expr, y: Expr, op: String) -> Result<St, Fail>
+    ? "Check the actual Boolean function at all four inputs, then check the loop with an arbitrary function in its place."
+    h = findCall(st, v, 3, false)?
+    match h.args
+        [f, _, _] -> bitFunction(h.st, h.head, f, v, x, y, op)
+        _ -> Result.Err(missed())
+
+verify bitwise
+    bitwise(Check.Tc.natSt(), zero, one, two, "xor") => Result.Err(missed())
+
+fn bitFunction(st: St, head: Expr, f: Expr, v: Expr, x: Expr, y: Expr, op: String) -> Result<St, Fail>
+    ? "The wrapper must pass x and y through, and accept a function of two Booleans."
+    ft = domain(st, head)?
+    u = variable(ft.st, boolean)
+    z = variable(u.st, boolean)
+    arbitrary = variable(z.st, ft.e)
+    r = applied(arbitrary.st, arbitrary.e, [u.e, z.e])?
+    a = require(hasType(r.st, r.e, boolean)?)?
+    b = cell(cell(a, f, op, false, false)?, f, op, false, true)?
+    c = cell(cell(b, f, op, true, false)?, f, op, true, true)?
+    wrapper = applied(c, head, [f, x, y])?
+    generic = applied(equal(wrapper.st, v, wrapper.e)?, head, [arbitrary.e, x, y])?
+    pairLoop(generic.st, generic.e, x, y, Option.Some(arbitrary.e))
+
+verify bitFunction
+    bitFunction(Check.Tc.natSt(), zero, alwaysZero(), one, one, one, "land") => Result.Err(missed())
+
+fn cell(st: St, f: Expr, op: String, l: Bool, r: Bool) -> Result<St, Fail>
+    ? "One cell of the truth table."
+    got = applied(st, f, [Check.Lits.boolExpr(l), Check.Lits.boolExpr(r)])?
+    s = require(hasType(got.st, got.e, boolean)?)?
+    want = match op
+        "land" -> Bool.and(l, r)
+        "lor" -> Bool.or(l, r)
+        _ -> l != r
+    equal(s, got.e, Check.Lits.boolExpr(want))
+
+verify cell
+    cell(Check.Tc.natSt(), zero, "lor", true, false) => Result.Err(missed())
+
+fn pairLoop(st: St, entry: Expr, a: Expr, b: Expr, op: Option<Expr>) -> Result<St, Fail>
+    ? "Extract the loop and the state constructor from the actual entry. Each may capture a or b."
+    s = require(hasType(st, entry, nat)?)?
+    h = findCall(s, entry, 7, true)?
+    g = applied(h.st, h.head, List.take(h.args, 4))?
+    match List.drop(h.args, 4)
+        [fuel, pair, _] -> pairEntry(g, fuel, pair, entry, a, b, op)
+        _ -> Result.Err(missed())
+
+verify pairLoop
+    pairLoop(Check.Tc.natSt(), zero, one, two, Option.None) => Result.Err(missed())
+
+fn initialFuel(st: St, fuel: Expr, init: Expr) -> Result<St, Fail>
+    ? "Some encodings branch on equality with self. Both outcomes must be the required fuel."
+    r = Check.Tc.isDefEq(st, fuel, init)?
+    match r.b
+        true -> Result.Ok(r.st)
+        false -> outcomes(split(r.st, fuel, Test.Comparison(earlier(r.st, "beq", init, init)?))?, init, init)
+
+verify initialFuel
+    initialFuel(Check.Tc.natSt(), one, two) => Result.Err(missed())
+
+fn pairEntry(g: RE, fuel: Expr, pair: Expr, entry: Expr, a: Expr, b: Expr, op: Option<Expr>) -> Result<St, Fail>
+    ? "Check the complete entry call, not just its head and arity."
+    s = initialFuel(g.st, fuel, succ(a))?
+    p = stateFn(Check.Tc.whnf(s, pair)?)?
+    state = applied(p.st, p.e, [a, b])?
+    first = loopCall(state.st, g.e, fuel, state.e)?
+    pairStep(equal(first.st, entry, first.e)?, g.e, p.e, op)
+
+verify pairEntry
+    pairEntry(RE(st = Check.Tc.natSt(), e = zero), one, zero, one, one, one, Option.None) => Result.Err(missed())
+
+fn stateFn(w: RE) -> Result<RE, Fail>
+    ? "Keep all arguments of the state head except the two fields varied by the loop."
+    count = Core.Apps.numArgs(w.e)
+    match Core.Apps.fnOf(w.e)
+        Expr.Const -> match count >= 2
+            true -> applied(w.st, Core.Apps.fnOf(w.e), List.take(Core.Apps.argsOf(w.e), count - 2))
+            false -> Result.Err(missed())
+        _ -> Result.Err(missed())
+
+verify stateFn
+    stateFn(RE(st = Check.Tc.natSt(), e = zero)) => Result.Err(missed())
+
+fn pairStep(st: St, g: Expr, p: Expr, op: Option<Expr>) -> Result<St, Fail>
+    ? "Fresh x and y, even when g or p captured the initial arguments. For positive x both y % x and x / 2 are smaller than x."
+    k = variable(st, nat)
+    x = variable(k.st, nat)
+    y = variable(x.st, nat)
+    state = applied(y.st, p, [x.e, y.e])?
+    step = loopCall(state.st, g, succ(k.e), state.e)?
+    test = earlier(step.st, "beq", x.e, zero)?
+    r = split(step.st, step.e, Test.Comparison(test))?
+    match op
+        Option.None -> gcdStep(r, g, p, k.e, x.e, y.e)
+        Option.Some(f) -> bitStep(r, g, p, k.e, x.e, y.e, f)
+
+verify pairStep
+    pairStep(Check.Tc.natSt(), alwaysZero(), zero, Option.None) => Result.Err(missed())
+
+fn gcdStep(r: Cases, g: Expr, p: Expr, k: Expr, x: Expr, y: Expr) -> Result<St, Fail>
+    ? "At zero return y. Otherwise recur on (y % x, x)."
+    s = equal(r.st, r.yes, y)?
+    next = applied(s, p, [earlier(s, "mod", y, x)?, x])?
+    rec = loopCall(next.st, g, k, next.e)?
+    equal(rec.st, r.no, rec.e)
+
+verify gcdStep
+    gcdStep(Cases(st = Check.Tc.natSt(), no = zero, yes = one), alwaysZero(), zero, one, one, one) => Result.Err(missed())
+
+fn bitStep(r: Cases, g: Expr, p: Expr, k: Expr, x: Expr, y: Expr, op: Expr) -> Result<St, Fail>
+    ? "With either input zero the Boolean function selects the other input or zero."
+    ff = Check.Lits.boolExpr(false)
+    tt = Check.Lits.boolExpr(true)
+    a = outcomes(split(r.st, r.yes, Test.Comparison(call(op, ff, tt)))?, zero, y)?
+    b = split(a, r.no, Test.Comparison(earlier(a, "beq", y, zero)?))?
+    c = outcomes(split(b.st, b.yes, Test.Comparison(call(op, tt, ff)))?, zero, x)?
+    next = applied(c, p, [earlier(c, "div", x, two)?, earlier(c, "div", y, two)?])?
+    rec = loopCall(next.st, g, k, next.e)?
+    lowBit(rec, b.no, x, y, op)
+
+verify bitStep
+    bitStep(Cases(st = Check.Tc.natSt(), no = zero, yes = one), alwaysZero(), zero, one, one, one, alwaysZero()) == Result.Ok(Check.Tc.natSt()) => false
+
+fn lowBit(rec: RE, more: Expr, x: Expr, y: Expr, op: Expr) -> Result<St, Fail>
+    ? "The high bits are the recursive result. The low bit comes from op applied to the two parity bits."
+    twice = earlier(rec.st, "add", rec.e, rec.e)?
+    a = earlier(rec.st, "beq", earlier(rec.st, "mod", x, two)?, one)?
+    b = earlier(rec.st, "beq", earlier(rec.st, "mod", y, two)?, one)?
+    outcomes(split(rec.st, more, Test.Bits(op, a, b))?, twice, succ(twice))
+
+verify lowBit
+    lowBit(RE(st = Check.Tc.natSt(), e = zero), zero, one, one, alwaysZero()) => Result.Err(missed())

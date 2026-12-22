@@ -45,12 +45,21 @@
 # conformance hunt of 2026-11-26 against Lean 55bd690, whose invalid ones
 # that proved False are in soundness-findings/ under their own names.
 # Of them, from the audit of shortcuts of 2026-11-26: hunt_natAdd* (a
-# constructor or an axiom named Nat.add, which the reference computes on
-# literals by its name), hunt_litRecMutualNat* (a Nat in a mutual block, its
+# constructor or an axiom named Nat.add). From 0.4.0 the third constructor
+# reaches its own true branch and the axiom is stuck, so CtorTrue succeeds,
+# CtorFalse and both axiom proofs fail. nat-add-native is the Arena case.
+# natop_loop gives add an ill-typed helper that loops on beta reduction.
+# natop_budget has a well-typed body with 40000 recursor steps. A failed
+# attempt to validate it must leave it available as a definition.
+# The other natop_* are Gruszka's vectors (tests/adv, scripts/natop_vectors.py).
+# They cover a different addition, multiplication depending on it, a changed
+# initial fuel, a wrong truth table cell and valid renamed helpers.
+# hunt_litRecMutualNat* (a Nat in a mutual block, its
 # Nat.rec on a literal not computed as values; such a Nat is not the
 # built-in, so both are rejected at their literal, the Honest one too, which
 # the reference accepts), hunt_closedFailThenEager
-# (a closed pair found different without eagerReduce, equal with it),
+# (the eagerReduce comparison now uses the exported gcd body, expression
+# 6946. The earlier substitution of the axiom gcdStuck makes t2 invalid),
 # hunt_natInPropLiteral (a Nat declared in Prop: not the built-in, so its
 # literals are rejected, which the reference accepts as proofs),
 # hunt_groundNatAdd* (Nat.add at a level, also run with --ground, which
@@ -131,7 +140,7 @@ for dir in export/wellformed:0 export/illtyped:1; do
       fail=1
     fi
   done
-  for f in "$root"/tests/"$name"/hunt_ground*.ndjson; do
+  for f in "$root"/tests/"$name"/hunt_ground*.ndjson "$root"/tests/"$name"/natop_*.ndjson; do
     "$root/bin/capped" 2000 20 "$bin" $PESTKA_ARGS --ground "$f" 1 >/dev/null 2>&1
     got=$?
     if [ "$got" -eq "$want" ]; then
@@ -142,6 +151,23 @@ for dir in export/wellformed:0 export/illtyped:1; do
     fi
   done
 done
+# A good proof could succeed by unfolding alone. Check which shortcuts the
+# renamed helpers earn, and that changing the last truth table cell loses xor.
+check_native() {
+  report=$("$root/bin/capped" 2000 20 "$bin" --nat-ops "$root/tests/export/$1.ndjson" 1)
+  if [ "$?" = 0 ] && [ "$report" = "native Nat $2" ]; then
+    echo "ok   $1 [--nat-ops]"
+  else
+    echo "FAIL $1: $report, expected native Nat $2"
+    fail=1
+  fi
+}
+check_native wellformed/natop_valid_beta_renamed "7/14 add sub div mod beq ble xor"
+check_native illtyped/natop_wrong_bool_cell "6/14 add sub div mod beq ble"
+check_native illtyped/natop_changed_fuel "4/14 add sub beq ble"
+check_native wellformed/natop_real_mul_fake_add "0/14"
+check_native wellformed/natop_budget "0/14"
+check_native illtyped/natop_loop "0/14"
 # A literal before a constant it stands for (String.ofList, Char.ofNat or
 # List.cons placed after it), with later declarations finding the same facts
 # where the constant is placed: rejected on any number of workers. A
@@ -160,6 +186,18 @@ for f in "$root"/tests/export/illtyped/hunt_prefix*.ndjson; do
   done
   [ $bad -eq 1 ] || echo "ok   illtyped/$(basename "$f") on 2, 4 and 8 workers, 4 runs each"
 done
+# Restore the substitution of gcdStuck for gcd from the original hunt.
+stuck=$(mktemp) || exit 1
+sed 's/"type": 36, "value": 6946/"type": 36, "value": 41/' "$root/tests/export/wellformed/hunt_closedFailThenEager.ndjson" > "$stuck"
+"$root/bin/capped" 2000 20 "$bin" $PESTKA_ARGS "$stuck" 1 >/dev/null 2>&1
+got=$?
+rm -f "$stuck"
+if [ "$got" -eq 1 ]; then
+  echo "ok   generated/gcdStuck"
+else
+  echo "FAIL generated/gcdStuck: status $got, expected 1"
+  fail=1
+fi
 # A theorem over 16382 binders, its innermost variable one past the 16383 a
 # node's stored loose range saturates at: generated, as the export is 2.4 MB.
 deep=$(mktemp) || exit 1

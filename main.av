@@ -8,7 +8,7 @@ module Main
         "checked instead: checked: <names> (subset; ...), 0; rejected and"
         "declined as before; index invalid: <why>, 2, which is no verdict on"
         "the file."
-    depends [Core.Names, Core.Decls, Check.State, Check.Decl, Check.Queue, Runs, Wait, Kompot, Export.Stream, Export.Tables, Export.Susz, Export.Pack]
+    depends [Core.Names, Core.Decls, Check.State, Check.Decl, Check.NatOps, Check.Queue, Runs, Wait, Kompot, Export.Stream, Export.Tables, Export.Susz, Export.Pack]
     effects [Args.get, Console.error, Console.print, Disk.readBytesAt, Disk.size, Disk.writeBytes, Disk.appendBytes, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.begin, Kompot.end]
 
 record Verdict
@@ -30,15 +30,26 @@ fn ran(args: List<String>) -> Held
     ! [Console.error, Console.print, Disk.appendBytes, Disk.readBytesAt, Disk.size, Disk.writeBytes, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.begin, Kompot.end]
     match args
         ["pack", ..rest] -> statusOnly(packArgs(rest))
+        ["--nat-ops", ..rest] -> natOps(input(rest))
         _ -> match Bool.or(List.contains(args, "--help"), List.contains(args, "-h"))
             true -> statusOnly(help())
             false -> checked(args)
+
+fn natOps(o: Outcome) -> Held
+    ? "Diagnostic only. Report which definitions passed, without a verdict on the export."
+    ! [Console.error, Console.print, Disk.readBytesAt, Time.unixMs]
+    match o
+        Outcome.Read(p) -> Held(verdict = Verdict(code = printed(Check.Decl.natReport(p.decls), 0), held = Option.None), input = Option.Some(o))
+        Outcome.Rejected(why) -> statusOnly(rejected(why))
+        Outcome.Declined(why) -> statusOnly(declined(why))
+        Outcome.IndexInvalid(why) -> statusOnly(declined(why))
 
 fn help() -> Int
     ? "pestka --help: the usage and one line for each option; status 0."
     ! [Console.print]
     Console.print("usage: pestka [OPTIONS] FILE [WORKERS]")
     Console.print("       pestka --only NAME[,NAME...] FILE.susz [WORKERS]")
+    Console.print("       pestka --nat-ops FILE [WORKERS]   report native operations only, without checking the file")
     Console.print("       pestka pack FILE.ndjson FILE.susz [WORKERS]")
     Console.print("  FILE                a Susz file, or a lean4export ndjson file (packed in memory, slower; not with --brew or --drink); WORKERS defaults to 4")
     Console.print("  --high-memory       the fast mode: less time, more memory (the low-memory mode is the default)")
@@ -589,9 +600,11 @@ fn kompotSummary(p: Parsed, path: String, workers: Int, memory: Memory, always: 
     ! [Console.error, Console.print, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.end]
     Console.print("constants {p.constants}, declarations {List.len(p.decls)}, names {p.names}, levels {p.levels}, expressions {p.exprs}")
     t = constTable(p.decls, 0, 0, {}, [], [], [])
+    plan = Check.Decl.planned(p.decls, workers, memory, p.allPlaced, always, say)
+    settings = producerSettings(memory, plan.admitted.run.env)
     match k.drink == ""
-        true -> brewed(p, path, workers, memory, always, say, k, t)
-        false -> drunk(p, path, workers, memory, always, say, k, t, Kompot.drink(k.drink, path, pestkaVersion(), settingsOf(memory), constCounts(p.decls, []), k.sample, k.seed))
+        true -> brewed(p, path, workers, settings, plan, k, t)
+        false -> drunk(plan, p.allPlaced, workers, k, t, Kompot.drink(k.drink, path, pestkaVersion(), settings, constCounts(p.decls, []), k.sample, k.seed))
 
 fn constCounts(ds: List<Decl>, acc: List<Int>) -> List<Int>
     ? "Each declaration's number of constants, as constTable numbers them: what the Kompot host compares with the Susz file's."
@@ -645,13 +658,35 @@ fn settingsOf(m: Memory) -> String
 verify settingsOf
     settingsOf(Memory.Low) => "kompot-traces 1; memory low"
 
-fn brewed(p: Parsed, path: String, workers: Int, memory: Memory, always: Bool, say: Bool, k: Kom, t: Consts) -> Verdict
+decision NativeSetInKompot
+    date = "2026-12-22"
+    reason =
+        "Validation reads more than a definition mentions. A multiplication"
+        "with addition inlined can depend on the admission of Nat.add."
+        "Record the complete set of decisions in the producer settings."
+        "Plan once before taking any carried verdict, even with no sample."
+        "If either answer changes, drink refuses the whole carry. If both"
+        "files enable the same operations, native computation has the same"
+        "meaning, and ordinary unfolding still records its own reads."
+        "Placement is checked as for any other constant in the signature."
+    chosen = "NativeSetInKompot"
+    rejected = ["ValidationReadsAssumedInStaticKey"]
+    impacts = [kompotSummary, producerSettings, brewed, drunk]
+
+fn producerSettings(m: Memory, env: Env) -> String
+    ? "Bind the memory options and every native decision to Kompot."
+    "{settingsOf(m)}; {Check.NatOps.summary(env)}"
+
+verify producerSettings
+    producerSettings(Memory.Low, Check.State.envEmpty()) == producerSettings(Memory.Low, Env.update(Check.State.envEmpty(), nativeAt = {"add" => 1})) => false
+
+fn brewed(p: Parsed, path: String, workers: Int, settings: String, plan: Check.Decl.Plan, k: Kom, t: Consts) -> Verdict
     ? "The file checked with --brew, then the Kompot file written, unless the check failed for Kompot's sake (DeclarationsAlone in Check.Decl) or the files pinned changed (Kompot rule 1: a decline, nothing written)."
     ! [Console.error, Console.print, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.brew, Kompot.end]
-    c = Check.Queue.checkKompot(p.decls, workers, memory, p.allPlaced, always, say, 1, {}, {}, t.ids)
+    c = Check.Queue.checkKompot(plan, workers, p.allPlaced, 1, {}, {}, t.ids)
     match Kompot.end()
         Result.Err(e) -> Verdict(code = pinsBroken(e), held = Option.Some(c))
-        Result.Ok(_) -> written(kompotFailed(c.run), k, path, workers, memory, p, c, verdict(c.run))
+        Result.Ok(_) -> written(kompotFailed(c.run), k, path, workers, settings, p, c, verdict(c.run))
 
 fn pinsBroken(e: String) -> Int
     ? "The executable or the Susz file changed during the run (Kompot rule 1): no Kompot file and no result, a decline asking for a full check."
@@ -659,12 +694,12 @@ fn pinsBroken(e: String) -> Int
     Console.error("kompot: no Kompot file written: {e}")
     declined("kompot: {e}; run a full check")
 
-fn written(failed: Bool, k: Kom, path: String, workers: Int, memory: Memory, p: Parsed, c: Check.Decl.Checking, code: Int) -> Verdict
+fn written(failed: Bool, k: Kom, path: String, workers: Int, settings: String, p: Parsed, c: Check.Decl.Checking, code: Int) -> Verdict
     ? "The Kompot file written when the check did not fail for Kompot's sake; the verdict as the check gave it. The traces are taken out of what the verdict holds to the end before the file is written (TracesPackedWhenAccepted in Check.State)."
     ! [Console.error, Kompot.brew]
     match failed
         true -> brewFailed(c, code)
-        false -> brewedFrom(k, path, workers, memory, p, tracesOf(c.held, {}), runOk(c.run), earliestOf(c.held, Option.None, -1), Check.Decl.Checking.update(c, held = untraced(c.held, [])), code)
+        false -> brewedFrom(k, path, workers, settings, p, tracesOf(c.held, {}), runOk(c.run), earliestOf(c.held, Option.None, -1), Check.Decl.Checking.update(c, held = untraced(c.held, [])), code)
 
 fn brewFailed(c: Check.Decl.Checking, code: Int) -> Verdict
     ? "No Kompot file: the check failed for Kompot's sake."
@@ -672,10 +707,10 @@ fn brewFailed(c: Check.Decl.Checking, code: Int) -> Verdict
     brewSaid(Result.Err("the check failed for Kompot's sake"))
     Verdict(code = code, held = Option.Some(c))
 
-fn brewedFrom(k: Kom, path: String, workers: Int, memory: Memory, p: Parsed, ts: Map<Int, KTrace>, ok: Bool, early: Tuple<Option<Fail>, Int>, c: Check.Decl.Checking, code: Int) -> Verdict
+fn brewedFrom(k: Kom, path: String, workers: Int, settings: String, p: Parsed, ts: Map<Int, KTrace>, ok: Bool, early: Tuple<Option<Fail>, Int>, c: Check.Decl.Checking, code: Int) -> Verdict
     ? "The Kompot file written from the traces by position; the verdict holds the check without them."
     ! [Console.error, Kompot.brew]
-    brewSaid(brewOut(k, path, workers, memory, p, rechecksSaid(p.decls, ok, failedAt(outcomesOf(p.decls, ts, ok, 0, Brewing(outcomes = [], flags = [], reads = [], swallowed = 0)), early))))
+    brewSaid(brewOut(k, path, workers, settings, p, rechecksSaid(p.decls, ok, failedAt(outcomesOf(p.decls, ts, ok, 0, Brewing(outcomes = [], flags = [], reads = [], swallowed = 0)), early))))
     Verdict(code = code, held = Option.Some(c))
 
 fn untraced(cs: List<Check.Decl.Checked>, acc: List<Check.Decl.Checked>) -> List<Check.Decl.Checked>
@@ -687,12 +722,12 @@ fn untraced(cs: List<Check.Decl.Checked>, acc: List<Check.Decl.Checked>) -> List
 verify untraced
     untraced([], []) => []
 
-fn brewOut(k: Kom, path: String, workers: Int, memory: Memory, p: Parsed, b: Brewing) -> Result<String, String>
+fn brewOut(k: Kom, path: String, workers: Int, settings: String, p: Parsed, b: Brewing) -> Result<String, String>
     ? "The Kompot file written, or why not: a read of a constant the file does not number."
     ! [Kompot.brew]
     match List.contains(b.flags, -1)
         true -> Result.Err("a declaration read a constant the file does not number")
-        false -> Kompot.brew(k.brew, path, pestkaVersion(), settingsOf(memory), workers, constCounts(p.decls, []), b.outcomes, b.flags, b.reads)
+        false -> Kompot.brew(k.brew, path, pestkaVersion(), settings, workers, constCounts(p.decls, []), b.outcomes, b.flags, b.reads)
 
 fn brewSaid(r: Result<String, String>) -> Unit
     ? "What writing the Kompot file gave, on standard error."
@@ -796,19 +831,19 @@ fn checkedWhenAdmitted(d: Decl) -> Bool
 verify checkedWhenAdmitted
     checkedWhenAdmitted(Decl.Induct([], [], [])) => false
 
-fn drunk(p: Parsed, path: String, workers: Int, memory: Memory, always: Bool, say: Bool, k: Kom, t: Consts, r: Result<List<List<Int>>, String>) -> Verdict
+fn drunk(plan: Check.Decl.Plan, placed: Bool, workers: Int, k: Kom, t: Consts, r: Result<List<List<Int>>, String>) -> Verdict
     ? "The file checked with a carried Kompot file: the carried declarations skipped but the sample, checked with its trap; or a decline when the file cannot be used (Kompot 7.2)."
     ! [Console.error, Console.print, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.carriedFrom, Kompot.end]
     match r
         Result.Err(e) -> Verdict(code = declined("kompot: {e}"), held = Option.None)
         Result.Ok(ls) -> match ls
             [] -> Verdict(code = declined("kompot: an empty answer"), held = Option.None)
-            [outcomes, ..reads] -> drunkWith(p, workers, memory, always, say, k, skipOf(outcomes, 0, {}), trapsOf(outcomes, reads, t, 0, {}))
+            [outcomes, ..reads] -> drunkWith(plan, placed, workers, k, skipOf(outcomes, 0, {}), trapsOf(outcomes, reads, t, 0, {}))
 
-fn drunkWith(p: Parsed, workers: Int, memory: Memory, always: Bool, say: Bool, k: Kom, skip: Map<Int, Bool>, traps: Map<Int, List<Tuple<Name, Int>>>) -> Verdict
+fn drunkWith(plan: Check.Decl.Plan, placed: Bool, workers: Int, k: Kom, skip: Map<Int, Bool>, traps: Map<Int, List<Tuple<Name, Int>>>) -> Verdict
     ? "The check with the carried declarations skipped and the sample trapped; accepted (N checked, M carried from <hash>), never a bare accepted; a decline when the files pinned changed (Kompot rule 1)."
     ! [Console.error, Console.print, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.carriedFrom, Kompot.end]
-    c = Check.Queue.checkKompot(p.decls, workers, memory, p.allPlaced, always, say, 2, skip, traps, {})
+    c = Check.Queue.checkKompot(plan, workers, placed, 2, skip, traps, {})
     match Kompot.end()
         Result.Err(e) -> Verdict(code = pinsBroken(e), held = Option.Some(c))
         Result.Ok(_) -> Verdict(code = drinkVerdict(c.run, Map.len(skip), Result.withDefault(Kompot.carriedFrom(k.drink), "?")), held = Option.Some(c))

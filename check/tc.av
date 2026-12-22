@@ -5,7 +5,7 @@ module Tc
         "step. The three call each other (whnf infers types for iota on"
         "structures, equality normalizes, inference checks equality), so"
         "they live in one module. Every function threads the checker state."
-    exposes [RI, LD, natSt, reachesRecursor, inferType, check, valueFits, ensureSort, isProp, whnf, whnfCore, isDefEq, sortLevel, withFacts, recFacts, majorInduct]
+    exposes [RI, LD, natSt, reachesRecursor, inferType, check, valueFits, ensureSort, isProp, whnf, whnfCore, whnfCoreM, unfoldDefinition, tick, isDefEq, sortLevel, withFacts, recFacts, majorInduct]
     depends [Core.Names, Core.Levels, Core.Exprs, Core.Univ, Core.Subst, Core.Apps, Core.Decls, Core.Lazy, Core.Cache, Check.State, Check.Lits, Core.Hash, Check.Shapes, Check.Ground]
     effects []
 
@@ -1624,7 +1624,7 @@ fn coreApp(st: St, e: Expr, f0: Expr, args: List<Expr>, cheapRec: Bool, cheapPro
     ? "Reduces the head; a lambda head is beta reduced, an unchanged head tries the recursor rules."
     f = whnfCore(st, f0, cheapRec, cheapProj)?
     match f.e
-        Expr.Lam -> whnfCore(f.st, beta(f.e, args, []), cheapRec, cheapProj)
+        Expr.Lam -> whnfCore(validationTick(f.st)?, beta(f.e, args, []), cheapRec, cheapProj)
         _ -> match f.e == f0
             true -> coreRec(f.st, e, cheapRec, cheapProj)
             false -> whnfCore(f.st, Core.Apps.mkApps(f.e, args), cheapRec, cheapProj)
@@ -1647,7 +1647,7 @@ fn coreRec(st: St, e: Expr, cheapRec: Bool, cheapProj: Bool) -> Result<RE, Fail>
     ? "Recursor and quotient rules; reduces on if one fires."
     r = reduceRecursor(st, e, cheapRec, cheapProj)?
     match r.o
-        Option.Some(x) -> whnfCore(r.st, x, cheapRec, cheapProj)
+        Option.Some(x) -> whnfCore(validationTick(r.st)?, x, cheapRec, cheapProj)
         Option.None -> Result.Ok(RE(e = e, st = r.st))
 
 verify coreRec
@@ -1813,11 +1813,11 @@ decision CtorMajorAsIs
     impacts = [majorToCtor, majorSlow]
 
 fn majorToCtor(st: St, rv: Rec, major: Expr, cheapRec: Bool, cheapProj: Bool) -> Result<RE, Fail>
-    ? "K first; a literal is its constructor and a constructor application whose head the reference does not compute by name (natNamed) is already what every later step would leave it (CtorMajorAsIs); otherwise structure eta before any reduction of the major, so that a major with no weak head normal form does not stop the recursor (lean4#15351); then whnf, and literal or structure expansion."
+    ? "K first; a literal is its constructor and a constructor application outside literal arithmetic (natNamed) is already what every later step would leave it (CtorMajorAsIs); otherwise structure eta before any reduction of the major, so that a major with no weak head normal form does not stop the recursor (lean4#15351); then whnf, and literal or structure expansion."
     m1 = kMajor(st, rv, major)?
     match m1.e
         Expr.NatLit(_, n) -> Result.Ok(RE(e = Check.Lits.natLitToCtor(n), st = m1.st))
-        _ -> match Bool.and(ruleHeaded(rv.rules, Core.Apps.fnOf(m1.e)), Bool.not(natNamed(Core.Apps.fnOf(m1.e))))
+        _ -> match Bool.and(ruleHeaded(rv.rules, Core.Apps.fnOf(m1.e)), Bool.not(natNamed(m1.st, Core.Apps.fnOf(m1.e))))
             true -> Result.Ok(m1)
             false -> majorSlow(m1, rv, cheapRec, cheapProj)
 
@@ -2561,7 +2561,7 @@ fn whnf(st: St, e: Expr) -> Result<RE, Fail>
         _ -> whnfCached(st, e)
 
 verify whnf
-    resultExpr(whnf(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), Core.Exprs.natLit(2)), Core.Exprs.natLit(3)))) => Core.Exprs.natLit(5)
+    resultExpr(whnf(Check.Lits.sampleOps(), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), Core.Exprs.natLit(2)), Core.Exprs.natLit(3)))) => Core.Exprs.natLit(5)
 
 fn whnfCached(st: St, e: Expr) -> Result<RE, Fail>
     ? "Uses or fills the whnf cache."
@@ -2688,52 +2688,59 @@ verify keptAll
 
 fn valueMiss(st: St, e: Expr) -> Result<RE, Fail>
     ? "An operand missed by both caches, worked out the lazy way (ValuesInTheKey)."
-    match valueArgs(e)
+    match valueArgs(st, e)
         true -> valuesFirst(st, e, Core.Apps.argsOf(e), [], false)
         false -> whnfLoop(st, e, e)
 
 verify valueMiss
     resultExpr(valueMiss(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.fvar(0))) => Core.Exprs.fvar(0)
 
-fn valueArgs(e: Expr) -> Bool
+fn valueArgs(st: St, e: Expr) -> Bool
     ? "An application of a constant with a closed arithmetic argument, whose value would make a better key (ValuesInTheKey)."
     match e
         Expr.App(_, f, _) -> match Core.Apps.fnOf(f)
-            Expr.Const -> anyArith(Core.Apps.argsOf(e))
+            Expr.Const -> anyArith(st, Core.Apps.argsOf(e))
             _ -> false
         _ -> false
 
 verify valueArgs
-    valueArgs(Core.Exprs.natLit(1)) => false
-    valueArgs(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name1("f"), []), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), Core.Exprs.natLit(1)), Core.Exprs.natLit(2)))) => true
+    valueArgs(Check.Lits.sampleOps(), Core.Exprs.natLit(1)) => false
+    valueArgs(Check.Lits.sampleOps(), Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name1("f"), []), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), Core.Exprs.natLit(1)), Core.Exprs.natLit(2)))) => true
 
-fn anyArith(args: List<Expr>) -> Bool
+fn anyArith(st: St, args: List<Expr>) -> Bool
     ? "Whether some argument is closed arithmetic."
     match args
         [] -> false
-        [a, ..rest] -> match isArith(a)
+        [a, ..rest] -> match isArith(st, a)
             true -> true
-            false -> anyArith(rest)
+            false -> anyArith(st, rest)
 
 verify anyArith
-    anyArith([]) => false
+    anyArith(Check.Lits.sampleOps(), []) => false
 
-fn isArith(a: Expr) -> Bool
+fn isArith(st: St, a: Expr) -> Bool
     ? "A closed application of Nat arithmetic, of its notation classes, or of Fin.val: a term whose whnf is cheap and usually a literal."
     match Core.Exprs.hasFVar(a)
         true -> false
         false -> match Core.Apps.fnOf(a)
+            Expr.Const(_, Name.Str(Name.Str(Name.Anon, "Nat", _), op, _), []) -> Bool.and(arithNat(op), Bool.or(op == "succ", Check.Lits.native(st, op)))
             Expr.Const(_, Name.Str(Name.Str(Name.Anon, ns, _), op, _), _) -> arithName(ns, op)
             _ -> false
 
 verify isArith
-    isArith(Core.Exprs.natLit(1)) => false
-    isArith(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Fin", "val"), []), Core.Exprs.natLit(1))) => true
+    isArith(Check.Lits.sampleOps(), Core.Exprs.natLit(1)) => false
+    isArith(Check.Lits.sampleOps(), Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Fin", "val"), []), Core.Exprs.natLit(1))) => true
+
+fn arithNat(op: String) -> Bool
+    ? "The small arithmetic operations worth trying before a cache lookup."
+    Bool.or(Bool.or(Bool.or(op == "add", op == "mul"), Bool.or(op == "sub", op == "mod")), Bool.or(op == "div", op == "succ"))
+
+verify arithNat
+    arithNat("pow") => false
 
 fn arithName(ns: String, op: String) -> Bool
-    ? "Nat's operations, their notation classes and Fin.val."
+    ? "The notation classes and Fin.val."
     match ns
-        "Nat" -> Bool.or(Bool.or(Bool.or(op == "add", op == "mul"), Bool.or(op == "sub", op == "mod")), Bool.or(op == "div", op == "succ"))
         "HAdd" -> op == "hAdd"
         "HMul" -> op == "hMul"
         "HSub" -> op == "hSub"
@@ -2752,7 +2759,7 @@ fn valuesFirst(st: St, e: Expr, args: List<Expr>, done: List<Expr>, moved: Bool)
         [] -> match moved
             true -> byValues(st, e, Core.Apps.mkApps(headOf(e), List.reverse(done)))
             false -> whnfLoop(st, e, e)
-        [a, ..rest] -> match isArith(a)
+        [a, ..rest] -> match isArith(st, a)
             true -> valueThen(whnf(st, a)?, a, e, rest, done, moved)
             false -> valuesFirst(st, e, rest, List.prepend(a, done), moved)
 
@@ -2836,6 +2843,15 @@ verify tick
     Result.withDefault(tick(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)), Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)).ticks => 0
     Result.withDefault(tick(St.update(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), stop = 5)), Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)).ticks => 1
 
+fn validationTick(st: St) -> Result<St, Fail>
+    ? "During validation even a beta loop in an unchecked helper must reach the stop. The same applies to iteration on a literal with a cached step."
+    match st.validating
+        true -> tick(st)
+        false -> Result.Ok(st)
+
+verify validationTick
+    Result.withDefault(validationTick(St.update(natSt(), validating = true, stop = 5)), natSt()).ticks => 1
+
 fn attemptEnd(f: Fail, outer: Int, c: NatCtx, d: Int) -> Result<St, Fail>
     ? "The state an attempt ends with when it fails: past its own stop, or on anything that carries a state, the state it got to, with what was opened or switched on below set back as natOuter sets it and the enclosing stop outer in force again; what it found on the way (whnf results, steps, rules) is kept, being reductions. The stop of an enclosing attempt, a hand-up (-2) below an enclosing attempt, and a rejection or a decline, go on up."
     match f
@@ -2869,12 +2885,12 @@ verify whnfGo
     resultExpr(whnfGo(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.fvar(0), Core.Exprs.fvar(0))) => Core.Exprs.fvar(0)
 
 verify whnfRun
-    resultExpr(whnfRun(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.natLit(1), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "mul"), []), Core.Exprs.natLit(2)), Core.Exprs.natLit(3)))) => Core.Exprs.natLit(6)
+    resultExpr(whnfRun(Check.Lits.sampleOps(), Core.Exprs.natLit(1), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "mul"), []), Core.Exprs.natLit(2)), Core.Exprs.natLit(3)))) => Core.Exprs.natLit(6)
 
 fn deltaRigid(st: St, f: Expr) -> Bool
-    ? "A head under which whnf can do nothing: a constructor, an inductive type, an axiom or an opaque constant whose name the reference does not compute by (natNamed), a free variable without a let value, a sort, a pi or a literal."
+    ? "A head under which whnf can do nothing: a constructor, an inductive type, an axiom or an opaque constant outside literal arithmetic (natNamed), a free variable without a let value, a sort, a pi or a literal."
     match f
-        Expr.Const(_, n, _) -> match natNamed(f)
+        Expr.Const(_, n, _) -> match natNamed(st, f)
             true -> false
             false -> match Check.State.lookup(st, n)
                 Option.Some(Const.CInduct) -> true
@@ -2925,7 +2941,7 @@ fn lcore(st: St, t: Expr, env: List<Clo>, stack: List<Clo>, ms: MS, delta: Bool,
     match t
         Expr.App(_, f, a) -> lcore(st, f, env, List.prepend(closure(a, env, ms.next), stack), MS.update(ms, next = ms.next + 1), delta, cheapRec, cheapProj)
         Expr.Lam(_, _, body) -> match stack
-            [c, ..rest] -> lcore(st, body, List.prepend(c, env), rest, ms, delta, cheapRec, cheapProj)
+            [c, ..rest] -> lcore(validationTick(st)?, body, List.prepend(c, env), rest, ms, delta, cheapRec, cheapProj)
             [] -> Result.Ok(stuckMR(matTerm(t, env, ms), st))
         Expr.BVar(_, i) -> match List.drop(env, Core.Exprs.indexValue(i))
             [c, .._] -> lclo(st, c, stack, ms, delta, cheapRec, cheapProj)
@@ -2938,7 +2954,7 @@ fn lcore(st: St, t: Expr, env: List<Clo>, stack: List<Clo>, ms: MS, delta: Bool,
 
 verify lcore
     resultExpr(asRE(lcore(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.bvar(0), [Clo.Clo(-1, Core.Exprs.natLit(1), [])], [], MS(next = 0, forced = {}), false, false, false))) => Core.Exprs.natLit(1)
-    resultExpr(asRE(lcore(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), Core.Exprs.natLit(2)), Core.Exprs.natLit(3)), [], [], MS(next = 0, forced = {}), true, false, false))) => Core.Exprs.natLit(5)
+    resultExpr(asRE(lcore(Check.Lits.sampleOps(), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), Core.Exprs.natLit(2)), Core.Exprs.natLit(3)), [], [], MS(next = 0, forced = {}), true, false, false))) => Core.Exprs.natLit(5)
     resultExpr(asRE(lcore(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.app(Core.Exprs.bvar(0), Core.Exprs.natLit(1)), [], [], MS(next = 0, forced = {}), true, false, false))) => Core.Exprs.app(Core.Exprs.bvar(0), Core.Exprs.natLit(1))
 
 decision ClosedHeadsKnown
@@ -3002,10 +3018,8 @@ decision RigidHeadsStuck
         "decide meets a constructor at the head at every value it builds,"
         "eight hundred thousand times on reachability. Such a head is now"
         "stuck at once; Nat.succ still goes to the arithmetic on literals."
-        "So does any such head named Nat.succ or a binary Nat operation at"
-        "no levels: the reference computes those on literals by name, before"
-        "it asks what the constant is, so an axiom Nat.add of 0 and 0 is 0"
-        "(hunt 2026-11-26 audit, rigid-heads-stuck; natNamed)."
+        "The former exception for rigid heads named like binary Nat"
+        "operations ended with NativeAfterEquations."
         "One worker on Aver 06639a5e: reachability 55.0 G to 54.2 G"
         "instructions, the rest as it was."
     chosen = "RigidHeadsStuck"
@@ -3013,7 +3027,7 @@ decision RigidHeadsStuck
     impacts = [lconst]
 
 fn lconst(st: St, f: Expr, ls: List<Level>, c: Option<Const>, stack: List<Clo>, ms: MS, delta: Bool, cheapRec: Bool, cheapProj: Bool) -> Result<MR, Fail>
-    ? "A constant head: a recursor's rule, a quotient rule, or, with delta, Nat arithmetic and unfolding. A constructor, an inductive type and an axiom have nothing to unfold and are stuck at once, unless named as Nat arithmetic (RigidHeadsStuck). Where the machine goes is worked out by constGo, and it takes one step there (UnfoldPicked)."
+    ? "A constant head: a recursor's rule, a quotient rule, or, with delta, Nat arithmetic and unfolding. A constructor, an inductive type and an axiom have nothing to unfold and are stuck at once, except for Nat.succ (RigidHeadsStuck). Where the machine goes is worked out by constGo, and it takes one step there (UnfoldPicked)."
     g = constGo(st, f, ls, c, stack, ms, delta, cheapRec, cheapProj)?
     match g.run
         true -> lcore(g.st, g.t, g.env, g.rest, g.ms, delta, cheapRec, cheapProj)
@@ -3037,26 +3051,27 @@ verify constGo
     Result.withDefault(constGo(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.cnst(Check.Lits.name1("c"), []), [], Option.None, [], MS(next = 0, forced = {}), true, false, false), Go(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), ms = MS(next = 0, forced = {}), run = true, t = Core.Exprs.cnst(Check.Lits.name1("c"), []), env = [], rest = [])).run => false
 
 fn rigidGo(st: St, f: Expr, c: Option<Const>, stack: List<Clo>, ms: MS, delta: Bool, cheapRec: Bool, cheapProj: Bool) -> Result<Go, Fail>
-    ? "A constructor, an inductive type or an axiom at the head: stuck at once, unless the reference computes on literals by its name (natNamed), whatever kind of constant it is (RigidHeadsStuck)."
-    match natNamed(f)
+    ? "A constructor, an inductive type or an axiom at the head: stuck at once, except for Nat.succ (RigidHeadsStuck)."
+    match natNamed(st, f)
         true -> natGo(st, f, c, stack, ms, delta, cheapRec, cheapProj)
         false -> Result.Ok(stuckGo(st, f, stack, ms))
 
 verify rigidGo
     Result.withDefault(rigidGo(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.cnst(Check.Lits.name1("c"), []), Option.None, [], MS(next = 0, forced = {}), true, false, false), Go(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), ms = MS(next = 0, forced = {}), run = true, t = Core.Exprs.cnst(Check.Lits.name1("c"), []), env = [], rest = [])).run => false
 
-fn natNamed(f: Expr) -> Bool
-    ? "A head the reference kernel computes on literals by its name alone, before it looks at what the constant is: Nat.succ or a binary Nat operation (isNatOp), at no levels, as reduce_nat compares the whole constant. Such a head is no rigid constructor, type or axiom (CtorMajorAsIs, RigidHeadsStuck)."
+fn natNamed(st: St, f: Expr) -> Bool
+    ? "Nat.succ or a validated binary operation in scope, at no levels."
     match f
-        Expr.Const(_, Name.Str(Name.Str(Name.Anon, "Nat", _), op, _), []) -> Bool.or(op == "succ", Check.Lits.isNatOp(op))
+        Expr.Const(_, Name.Str(Name.Str(Name.Anon, "Nat", _), op, _), []) -> Bool.or(op == "succ", Check.Lits.native(st, op))
         _ -> false
 
 verify natNamed
-    natNamed(Core.Exprs.cnst(Check.Lits.natSucc, [])) => true
-    natNamed(Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), [])) => true
-    natNamed(Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), [Level.Zero])) => false
-    natNamed(Core.Exprs.cnst(Check.Lits.name2("Nat", "log2"), [])) => false
-    natNamed(Core.Exprs.cnst(Check.Lits.natZero, [])) => false
+    natNamed(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), [])) => false
+    natNamed(Check.Lits.sampleOps(), Core.Exprs.cnst(Check.Lits.natSucc, [])) => true
+    natNamed(Check.Lits.sampleOps(), Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), [])) => true
+    natNamed(Check.Lits.sampleOps(), Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), [Level.Zero])) => false
+    natNamed(Check.Lits.sampleOps(), Core.Exprs.cnst(Check.Lits.name2("Nat", "log2"), [])) => false
+    natNamed(Check.Lits.sampleOps(), Core.Exprs.cnst(Check.Lits.natZero, [])) => false
 
 fn recGo(st: St, f: Expr, ls: List<Level>, rv: Rec, stack: List<Clo>, ms: MS, cheapRec: Bool, cheapProj: Bool) -> Result<Go, Fail>
     ? "A recursor reduces only with its major premise present; the major premise is built and brought to constructor form, the other arguments stay closures."
@@ -3092,7 +3107,7 @@ fn natGo(st: St, f: Expr, c: Option<Const>, stack: List<Clo>, ms: MS, delta: Boo
     ? "With delta: Nat.succ of one argument or a Nat operation of two is tried on literals first, as whnf does, its arguments brought to whnf by need below the outermost evaluation level (ArgumentsByNeed); otherwise the head, c as found, unfolds. Without delta the constant is stuck."
     match delta
         false -> Result.Ok(stuckGo(st, f, stack, ms))
-        true -> match natArity(f, stack)
+        true -> match natArity(st, f, stack)
             0 -> unfoldGo(st, f, c, stack, ms, cheapRec, cheapProj)
             k -> match st.evaluating
                 false -> natTryGo(st, f, c, stack, matStack(List.take(stack, k), ms, []), cheapRec, cheapProj)
@@ -3155,7 +3170,7 @@ fn natNeedGo(f: Expr, c: Option<Const>, stack: List<Clo>, v: MRs, cheapRec: Bool
         false -> natStuck(v.st, f, c, stack, v.ms, cheapRec, cheapProj)
 
 verify natNeedGo
-    Result.withDefault(natNeedGo(Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), Option.None, [], MRs(es = [Core.Exprs.natLit(1), Core.Exprs.natLit(2)], st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), ms = MS(next = 0, forced = {})), false, false), Go(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), ms = MS(next = 0, forced = {}), run = true, t = Core.Exprs.cnst(Check.Lits.name1("c"), []), env = [], rest = [])).t => Core.Exprs.natLit(3)
+    Result.withDefault(natNeedGo(Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), Option.None, [], MRs(es = [Core.Exprs.natLit(1), Core.Exprs.natLit(2)], st = Check.Lits.sampleOps(), ms = MS(next = 0, forced = {})), false, false), Go(st = Check.Lits.sampleOps(), ms = MS(next = 0, forced = {}), run = true, t = Core.Exprs.cnst(Check.Lits.name1("c"), []), env = [], rest = [])).t => Core.Exprs.natLit(3)
 
 fn allNat(es: List<Expr>) -> Bool
     ? "Every term a Nat literal or Nat.zero."
@@ -3202,7 +3217,7 @@ fn needOne(st: St, c: Clo, ms: MS) -> Result<MR, Fail>
 
 fn needBy(st: St, id: Int, e: Expr, cenv: List<Clo>, ms: MS) -> Result<MR, Fail>
     ? "Nat arithmetic run by the machine in place; a call of anything else built and brought to whnf through the whnf cache, which shares it with every equal term; either way remembered as the closure's value (ArgumentsByNeed)."
-    match arithHead(e)
+    match arithHead(st, e)
         true -> needRun(st, id, e, cenv, ms)
         false -> needCached(st, id, matClo(Clo.Clo(id, e, cenv), ms))
 
@@ -3219,17 +3234,16 @@ fn needCached(st: St, id: Int, x: MX) -> Result<MR, Fail>
 verify needCached
     resultExpr(asRE(needCached(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), 0, MX(e = Core.Exprs.natLit(2), ms = MS(next = 0, forced = {}))))) => Core.Exprs.natLit(2)
 
-fn arithHead(e: Expr) -> Bool
+fn arithHead(st: St, e: Expr) -> Bool
     ? "An application of a Nat operation the kernel computes on literals, or of a notation class of arithmetic: cheap to work out again, not worth a place in the whnf cache."
     match Core.Apps.fnOf(e)
-        Expr.Const(_, Name.Str(Name.Str(Name.Anon, ns, _), op, _), _) -> match ns == "Nat"
-            true -> Bool.or(op == "succ", Check.Lits.isNatOp(op))
-            false -> arithName(ns, op)
+        Expr.Const(_, Name.Str(Name.Str(Name.Anon, "Nat", _), op, _), []) -> Bool.or(op == "succ", Check.Lits.native(st, op))
+        Expr.Const(_, Name.Str(Name.Str(Name.Anon, ns, _), op, _), _) -> arithName(ns, op)
         _ -> false
 
 verify arithHead
-    arithHead(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "land"), []), Core.Exprs.natLit(1))) => true
-    arithHead(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("P", "img"), []), Core.Exprs.natLit(1))) => false
+    arithHead(Check.Lits.sampleOps(), Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "land"), []), Core.Exprs.natLit(1))) => true
+    arithHead(Check.Lits.sampleOps(), Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("P", "img"), []), Core.Exprs.natLit(1))) => false
 
 verify needOne
     resultExpr(asRE(needOne(St.update(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), depth = 1), Clo.Clo(0, Core.Exprs.bvar(0), [Clo.Clo(-1, Core.Exprs.natLit(4), [])]), MS(next = 0, forced = {})))) => Core.Exprs.natLit(4)
@@ -3282,7 +3296,7 @@ verify natStuck
     Result.withDefault(natStuck(St.update(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), fuel = 3), Core.Exprs.cnst(Check.Lits.name1("c"), []), Option.None, [], MS(next = 0, forced = {}), false, false), Go(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), ms = MS(next = 0, forced = {}), run = true, t = Core.Exprs.cnst(Check.Lits.name1("d"), []), env = [], rest = [])).run => false
 
 verify natTryGo
-    Result.withDefault(natTryGo(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), Option.None, [], MXs(es = [Core.Exprs.natLit(1), Core.Exprs.natLit(2)], ms = MS(next = 0, forced = {})), false, false), Go(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), ms = MS(next = 0, forced = {}), run = true, t = Core.Exprs.cnst(Check.Lits.name1("c"), []), env = [], rest = [])).t => Core.Exprs.natLit(3)
+    Result.withDefault(natTryGo(Check.Lits.sampleOps(), Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), Option.None, [], MXs(es = [Core.Exprs.natLit(1), Core.Exprs.natLit(2)], ms = MS(next = 0, forced = {})), false, false), Go(st = Check.Lits.sampleOps(), ms = MS(next = 0, forced = {}), run = true, t = Core.Exprs.cnst(Check.Lits.name1("c"), []), env = [], rest = [])).t => Core.Exprs.natLit(3)
 
 
 record RPick
@@ -3399,28 +3413,28 @@ verify litArgs
     litArgs(0) => []
     litArgs(3) => [Core.Exprs.natLit(2)]
 
-fn natArity(f: Expr, stack: List<Clo>) -> Int
+fn natArity(st: St, f: Expr, stack: List<Clo>) -> Int
     ? "How many arguments reduceNat takes for this head and the waiting arguments: 1 for Nat.succ, 2 for a binary Nat operation, 0 when it does not apply; the arguments are counted only for a Nat operation."
     match f
-        Expr.Const(_, Name.Str(Name.Str(Name.Anon, "Nat", _), op, _), []) -> natArityAt(op, List.len(stack))
+        Expr.Const(_, Name.Str(Name.Str(Name.Anon, "Nat", _), op, _), []) -> natArityAt(st, op, List.len(stack))
         _ -> 0
 
 verify natArity
-    natArity(Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), [Clo.Clo(-1, Core.Exprs.natLit(1), []), Clo.Clo(-1, Core.Exprs.natLit(2), [])]) => 2
-    natArity(Core.Exprs.cnst(Check.Lits.name1("c"), []), []) => 0
+    natArity(Check.Lits.sampleOps(), Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), [Clo.Clo(-1, Core.Exprs.natLit(1), []), Clo.Clo(-1, Core.Exprs.natLit(2), [])]) => 2
+    natArity(Check.Lits.sampleOps(), Core.Exprs.cnst(Check.Lits.name1("c"), []), []) => 0
 
-fn natArityAt(op: String, n: Int) -> Int
+fn natArityAt(st: St, op: String, n: Int) -> Int
     ? "1 for succ of one argument, 2 for a binary operation of two, else 0."
     match Bool.and(op == "succ", n == 1)
         true -> 1
-        false -> match Bool.and(Check.Lits.isNatOp(op), n == 2)
+        false -> match Bool.and(Check.Lits.native(st, op), n == 2)
             true -> 2
             false -> 0
 
 verify natArityAt
-    natArityAt("add", 2) => 2
-    natArityAt("succ", 1) => 1
-    natArityAt("add", 3) => 0
+    natArityAt(Check.Lits.sampleOps(), "add", 2) => 2
+    natArityAt(Check.Lits.sampleOps(), "succ", 1) => 1
+    natArityAt(Check.Lits.sampleOps(), "add", 3) => 0
 
 record Go
     st: St
@@ -3484,7 +3498,7 @@ fn unfoldOn(st: St, f: Expr, c: Option<Const>, stack: List<Clo>, ms: MS, cheapRe
 
 fn safeGo(st: St, reaches: Bool, f: Expr, ls: List<Level>, c: Option<Const>, h: Head, stack: List<Clo>, ms: MS, cheapRec: Bool, cheapProj: Bool) -> Result<Go, Fail>
     ? "A safe definition whose value reaches a recursor is counted and may get a rule (DerivedRules); any other unfolds as it always does."
-    match reaches
+    match Bool.and(reaches, Bool.not(st.validating))
         true -> hotGo(st, f, ls, c, h, stack, ms, cheapRec, cheapProj)
         false -> plainGo(st, f, ls, c, stack, ms, cheapRec, cheapProj)
 
@@ -3755,7 +3769,7 @@ verify deriveOpened
 
 fn deriveGo(st: St, f: Expr, ls: List<Level>, c: Option<Const>, h: Head, k: Int, stack: List<Clo>, ms: MS, cheapRec: Bool, cheapProj: Bool) -> Result<Go, Fail>
     ? "The rule of a definition with one to sixteen leading lambdas, at its own number of levels, neither a casesOn nor a Nat operation computed on literals, kept; none is derived inside a derivation. What the derivation read is handed back to the checker, whatever it gave (ReadsOnTheChecker in Check.State)."
-    ok = Bool.and(Bool.and(Bool.and(k > 0, k <= 16), st.fuel < 0), Bool.and(Bool.not(Bool.or(natComputed(f), casesNamed(h.name))), List.len(h.params) == List.len(ls)))
+    ok = Bool.and(Bool.and(Bool.and(k > 0, k <= 16), st.fuel < 0), Bool.and(Bool.not(Bool.or(natComputed(st, f), casesNamed(h.name))), List.len(h.params) == List.len(ls)))
     d = ruleOf(ok, st, f, k)
     match d.r
         Result.Ok(r) -> hotGo(St.update(Check.State.readsWith(st, d.k), rules = Map.set(st.rules, Core.Exprs.hashKey(f), (f, r))), f, ls, c, h, stack, ms, cheapRec, cheapProj)
@@ -3836,15 +3850,15 @@ fn anyVar(es: List<Expr>, n: Int) -> Bool
 verify anyVar
     anyVar([Core.Exprs.natLit(1), Core.Exprs.bvar(0)], 1) => true
 
-fn natComputed(f: Expr) -> Bool
+fn natComputed(st: St, f: Expr) -> Bool
     ? "A Nat operation the kernel computes on literals (natArity)."
     match f
-        Expr.Const(_, Name.Str(Name.Str(Name.Anon, "Nat", _), op, _), []) -> Check.Lits.isNatOp(op)
+        Expr.Const(_, Name.Str(Name.Str(Name.Anon, "Nat", _), op, _), []) -> Check.Lits.native(st, op)
         _ -> false
 
 verify natComputed
-    natComputed(Core.Exprs.cnst(Check.Lits.name2("Nat", "div"), [])) => true
-    natComputed(Core.Exprs.cnst(Check.Lits.name2("Nat", "pred"), [])) => false
+    natComputed(Check.Lits.sampleOps(), Core.Exprs.cnst(Check.Lits.name2("Nat", "div"), [])) => true
+    natComputed(Check.Lits.sampleOps(), Core.Exprs.cnst(Check.Lits.name2("Nat", "pred"), [])) => false
 
 fn derivingState(st: St) -> St
     ? "A checker for a derivation: st's environment, local context and counter of variables, empty caches, and fuel for 4096 unfoldings."
@@ -4012,9 +4026,9 @@ verify etaBlock
     etaBlock(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Names.anon(), 3, []) => Option.None
 
 fn etaCtor(st: St, id: Int, ctors: List<Name>) -> Option<Blk>
-    ? "The split of a structure by its one constructor; none for a constructor the reference computes on literals by its name (natNamed), whose application is not left as it is."
+    ? "The split of a structure by its one constructor; none when the constructor is itself computed on literals (natNamed)."
     match ctors
-        [c] -> match natNamed(Core.Exprs.cnst(c, []))
+        [c] -> match natNamed(st, Core.Exprs.cnst(c, []))
             true -> Option.None
             false -> etaCtorOf(st, id, c)
         _ -> Option.None
@@ -5696,7 +5710,7 @@ verify mcore
     resultExpr(mcore(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.app(Core.Exprs.app(Core.Exprs.lam(Core.Names.anon(), Core.Exprs.sort(Level.Zero), Core.Exprs.lam(Core.Names.anon(), Core.Exprs.sort(Level.Zero), Core.Exprs.app(Core.Exprs.bvar(0), Core.Exprs.bvar(1)), Binder.Default), Binder.Default), Core.Exprs.fvar(1)), Core.Exprs.fvar(2)), [], [], false, false)) => Core.Exprs.app(Core.Exprs.fvar(2), Core.Exprs.fvar(1))
     resultExpr(mcore(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.letE(Core.Names.anon(), Core.Exprs.sort(Level.Zero), Core.Exprs.natLit(1), Core.Exprs.bvar(0)), [], [], false, false)) => Core.Exprs.natLit(1)
     resultExpr(mcore(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.app(Core.Exprs.lam(Core.Names.anon(), Core.Exprs.sort(Level.Zero), Core.Exprs.lam(Core.Names.anon(), Core.Exprs.sort(Level.Zero), Core.Exprs.bvar(1), Binder.Default), Binder.Default), Core.Exprs.fvar(3)), [], [], false, false)) => Core.Exprs.lam(Core.Names.anon(), Core.Exprs.sort(Level.Zero), Core.Exprs.fvar(3), Binder.Default)
-    resultExpr(mcore(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), Core.Exprs.natLit(2)), Core.Exprs.natLit(3)), [], [], false, false)) => resultExpr(whnfCore(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), Core.Exprs.natLit(2)), Core.Exprs.natLit(3)), false, false))
+    resultExpr(mcore(Check.Lits.sampleOps(), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), Core.Exprs.natLit(2)), Core.Exprs.natLit(3)), [], [], false, false)) => resultExpr(whnfCore(Check.Lits.sampleOps(), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), Core.Exprs.natLit(2)), Core.Exprs.natLit(3)), false, false))
 
 verify mcore law sameAsWhnfCore
     given a: Int = [0, 1, 5]
@@ -6344,11 +6358,12 @@ verify natSucc
 
 fn natBin(st: St, op: String, a: Expr, b: Expr) -> Result<RO, Fail>
     ? "Both arguments are normalized and must be literals."
-    match Check.Lits.isNatOp(op)
+    match Check.Lits.native(st, op)
         false -> Result.Ok(RO(o = Option.None, st = st))
         true -> natFirst(natArg(st, a)?, op, b)
 
 verify natBin
+    resultOpt(natBin(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), "add", Core.Exprs.natLit(1), Core.Exprs.natLit(1))) => Option.None
     resultOpt(natBin(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), "log2", Core.Exprs.natLit(1), Core.Exprs.natLit(1))) => Option.None
 
 fn natFirst(x: RE, op: String, b: Expr) -> Result<RO, Fail>
@@ -6364,7 +6379,22 @@ fn natSecond(y: RE, op: String, va: Int) -> Result<RO, Fail>
     ? "The second argument as a literal, then the operation."
     match Check.Lits.natValue(y.e)
         Option.None -> Result.Ok(RO(o = Option.None, st = y.st))
-        Option.Some(vb) -> litOf(Check.Lits.natOp(op, va, vb), y.st)
+        Option.Some(vb) -> match y.st.validating
+            false -> litOf(Check.Lits.natOp(op, va, vb), y.st)
+            true -> match smallOperation(op, va, vb)
+                true -> litOf(Check.Lits.natOp(op, va, vb), y.st)
+                false -> Result.Err(Fail.Stopped(-5, y.st))
+
+fn smallOperation(op: String, a: Int, b: Int) -> Bool
+    ? "A single tick in validation cannot pay for arbitrarily large arithmetic. Limit operands to 64 bits and growth by a power or a left shift to a count of 64. Ordinary checks keep their full limits."
+    match Bool.or(op == "pow", op == "shiftLeft")
+        true -> Bool.and(b <= 64, a <= 18446744073709551615)
+        false -> Bool.and(a <= 18446744073709551615, b <= 18446744073709551615)
+
+verify smallOperation
+    smallOperation("add", 1, 2) => true
+    smallOperation("shiftLeft", 1, 4294967295) => false
+    smallOperation("pow", 2, 65536) => false
 
 fn litOf(r: Result<Expr, Fail>, st: St) -> Result<RO, Fail>
     ? "A literal computed, or its failure with the state at hand (withState)."
@@ -6655,10 +6685,10 @@ verify boolGrounded
     resultBool(boolGrounded(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.fvar(0), Core.Exprs.cnst(Check.Lits.boolTrue, []), Check.Ground.GV(v = Option.Some(Core.Exprs.cnst(Check.Lits.boolTrue, [])), kept = []))) => true
 
 verify eqBoolGround
-    resultBool(eqBoolGround(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "beq"), []), Core.Exprs.natLit(2)), Core.Exprs.natLit(2)), Core.Exprs.cnst(Check.Lits.boolTrue, []))) => true
+    resultBool(eqBoolGround(Check.Lits.sampleOps(), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "beq"), []), Core.Exprs.natLit(2)), Core.Exprs.natLit(2)), Core.Exprs.cnst(Check.Lits.boolTrue, []))) => true
 
 verify eqBoolTrue
-    resultBool(eqBoolTrue(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "beq"), []), Core.Exprs.natLit(2)), Core.Exprs.natLit(2)), Check.Lits.boolExpr(true))) => true
+    resultBool(eqBoolTrue(Check.Lits.sampleOps(), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "beq"), []), Core.Exprs.natLit(2)), Core.Exprs.natLit(2)), Check.Lits.boolExpr(true))) => true
 
 fn eqBoolTrueWhnf(w: RE, t: Expr, s: Expr) -> Result<RB, Fail>
     ? "Equal if it evaluated to Bool.true; otherwise the general path."
@@ -6936,7 +6966,7 @@ fn litRecFrom(r: RO, sc: Expr, j: Int, n: Int) -> Result<RO, Fail>
         Option.None -> Result.Ok(r)
         Option.Some(v) -> match j >= n
             true -> Result.Ok(r)
-            false -> litRecFrom(dataWithin(r.st, Core.Exprs.app(Core.Exprs.app(sc, Core.Exprs.natLit(j)), v))?, sc, j + 1, n)
+            false -> litRecFrom(dataWithin(validationTick(r.st)?, Core.Exprs.app(Core.Exprs.app(sc, Core.Exprs.natLit(j)), v))?, sc, j + 1, n)
 
 verify litRecFrom
     Result.withDefault(litRecFrom(RO(o = Option.Some(Core.Exprs.natLit(0)), st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)), Core.Exprs.cnst(Check.Lits.natSucc, []), 0, 0), RO(o = Option.None, st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe))).o => Option.Some(Core.Exprs.natLit(0))
@@ -6960,7 +6990,7 @@ fn dataValue(st: St, e: Expr) -> Result<RO, Fail>
         _ -> Result.Ok(RO(o = ctorApplied(r.st, r.e), st = r.st))
 
 verify dataValue
-    Result.withDefault(dataValue(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), Core.Exprs.natLit(2)), Core.Exprs.natLit(3))), RO(o = Option.None, st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe))).o => Option.Some(Core.Exprs.natLit(5))
+    Result.withDefault(dataValue(Check.Lits.sampleOps(), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), Core.Exprs.natLit(2)), Core.Exprs.natLit(3))), RO(o = Option.None, st = Check.Lits.sampleOps())).o => Option.Some(Core.Exprs.natLit(5))
     Result.withDefault(dataValue(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.fvar(0)), RO(o = Option.Some(Core.Exprs.fvar(1)), st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe))).o => Option.None
 
 fn ctorApplied(st: St, e: Expr) -> Option<Expr>
@@ -8547,7 +8577,7 @@ fn lazyNatGround(st: St, t: Expr, s: Expr) -> Result<LD, Fail>
             false -> natDeferred(st, t, s)
 
 verify lazyNatGround
-    Result.withDefault(lazyNatGround(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), Core.Exprs.natLit(2)), Core.Exprs.natLit(3)), Core.Exprs.natLit(5)), LD(status = 0, t = Core.Exprs.natLit(0), s = Core.Exprs.natLit(0), st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe))).status => 1
+    Result.withDefault(lazyNatGround(Check.Lits.sampleOps(), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), Core.Exprs.natLit(2)), Core.Exprs.natLit(3)), Core.Exprs.natLit(5)), LD(status = 0, t = Core.Exprs.natLit(0), s = Core.Exprs.natLit(0), st = Check.Lits.sampleOps())).status => 1
 
 decision ArithmeticWhenWanted
     date = "2026-11-18"
@@ -8575,17 +8605,17 @@ decision ArithmeticWhenWanted
 
 fn natDeferred(st: St, t: Expr, s: Expr) -> Result<LD, Fail>
     ? "Nat arithmetic on closed sides, worked out only when it is wanted (ArithmeticWhenWanted): two applications of one Nat operation compare their arguments first; an operation on arguments that are not all literals waits while the other side, not a literal, still unfolds; otherwise both are worked out as before."
-    match sameNatOp(t, s)
+    match sameNatOp(st, t, s)
         true -> natArgsFirst(argsWithin(st, Core.Apps.argsOf(t), Core.Apps.argsOf(s), st.ticks + meetFirst())?, t, s)
-        false -> match natPending(t)
+        false -> match natPending(st, t)
             true -> natWaits(otherStep(st, s)?, t, s, true)
-            false -> match natPending(s)
+            false -> match natPending(st, s)
                 true -> natWaits(otherStep(st, t)?, s, t, false)
                 false -> lazyNatLeft(reduceNat(st, t)?, t, s)
 
 fn otherStep(st: St, e: Expr) -> Result<RO, Fail>
     ? "One step of the side facing a waiting Nat operation: its head unfolded, or a projection at its head reduced; none when it is a Nat operation itself or stuck."
-    match natOpName(e)
+    match natOpName(st, e)
         Option.Some(_) -> Result.Ok(RO(o = Option.None, st = st))
         Option.None -> match isDelta(st, e)
             Option.Some(_) -> someOf(unfoldWhnf(st, e)?)
@@ -8609,11 +8639,11 @@ fn natWaits(r: RO, n: Expr, other: Expr, nLeft: Bool) -> Result<LD, Fail>
             false -> lazyNatLeft(reduceNat(r.st, other)?, other, n)
 
 verify natWaits
-    resultStatus(natWaits(RO(o = Option.Some(Core.Exprs.natLit(5)), st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), Core.Exprs.natLit(2)), Core.Exprs.natLit(3)), Core.Exprs.fvar(1), true)) => 1
+    resultStatus(natWaits(RO(o = Option.Some(Core.Exprs.natLit(5)), st = Check.Lits.sampleOps()), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), Core.Exprs.natLit(2)), Core.Exprs.natLit(3)), Core.Exprs.fvar(1), true)) => 1
 
 verify natDeferred
-    resultStatus(natDeferred(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), Core.Exprs.natLit(2)), Core.Exprs.natLit(3)), Core.Exprs.natLit(5))) => 1
-    resultStatus(natDeferred(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), Core.Exprs.fvar(1)), Core.Exprs.natLit(3)), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), Core.Exprs.fvar(1)), Core.Exprs.natLit(3)))) => 1
+    resultStatus(natDeferred(Check.Lits.sampleOps(), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), Core.Exprs.natLit(2)), Core.Exprs.natLit(3)), Core.Exprs.natLit(5))) => 1
+    resultStatus(natDeferred(Check.Lits.sampleOps(), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), Core.Exprs.fvar(1)), Core.Exprs.natLit(3)), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), Core.Exprs.fvar(1)), Core.Exprs.natLit(3)))) => 1
 
 fn lazyAgain(r: LD) -> Result<LD, Fail>
     ? "After a step: decided, or lazy delta goes round again."
@@ -8644,37 +8674,38 @@ fn natArgsFirst(r: RB, t: Expr, s: Expr) -> Result<LD, Fail>
 verify natArgsFirst
     resultStatus(natArgsFirst(RB(b = true, st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)), Core.Exprs.fvar(1), Core.Exprs.fvar(2))) => 1
 
-fn natOpName(e: Expr) -> Option<String>
+fn natOpName(st: St, e: Expr) -> Option<String>
     ? "The Nat operation the kernel computes on literals at the head of e applied to two arguments, or succ to one."
     match e
         Expr.App(_, Expr.Const(_, Name.Str(Name.Str(Name.Anon, "Nat", _), "succ", _), []), _) -> Option.Some("succ")
-        Expr.App(_, Expr.App(_, Expr.Const(_, Name.Str(Name.Str(Name.Anon, "Nat", _), op, _), []), _), _) -> match Check.Lits.isNatOp(op)
+        Expr.App(_, Expr.App(_, Expr.Const(_, Name.Str(Name.Str(Name.Anon, "Nat", _), op, _), []), _), _) -> match Check.Lits.native(st, op)
             true -> Option.Some(op)
             false -> Option.None
         _ -> Option.None
 
 verify natOpName
-    natOpName(Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), Core.Exprs.natLit(2)), Core.Exprs.natLit(3))) => Option.Some("add")
-    natOpName(Core.Exprs.natLit(2)) => Option.None
+    natOpName(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Apps.mkApps(Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), [Core.Exprs.natLit(2), Core.Exprs.natLit(3)])) => Option.None
+    natOpName(Check.Lits.sampleOps(), Core.Exprs.app(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), Core.Exprs.natLit(2)), Core.Exprs.natLit(3))) => Option.Some("add")
+    natOpName(Check.Lits.sampleOps(), Core.Exprs.natLit(2)) => Option.None
 
-fn sameNatOp(t: Expr, s: Expr) -> Bool
+fn sameNatOp(st: St, t: Expr, s: Expr) -> Bool
     ? "Both sides applications of the same Nat operation."
-    match natOpName(t)
-        Option.Some(a) -> natOpName(s) == Option.Some(a)
+    match natOpName(st, t)
+        Option.Some(a) -> natOpName(st, s) == Option.Some(a)
         Option.None -> false
 
 verify sameNatOp
-    sameNatOp(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "succ"), []), Core.Exprs.natLit(2)), Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "succ"), []), Core.Exprs.fvar(2))) => true
+    sameNatOp(Check.Lits.sampleOps(), Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "succ"), []), Core.Exprs.natLit(2)), Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "succ"), []), Core.Exprs.fvar(2))) => true
 
-fn natPending(e: Expr) -> Bool
+fn natPending(st: St, e: Expr) -> Bool
     ? "A Nat operation with an argument that is not a literal yet."
-    match natOpName(e)
+    match natOpName(st, e)
         Option.Some(_) -> Bool.not(allLits(Core.Apps.argsOf(e)))
         Option.None -> false
 
 verify natPending
-    natPending(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "succ"), []), Core.Exprs.natLit(2))) => false
-    natPending(Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "succ"), []), Core.Exprs.fvar(2))) => true
+    natPending(Check.Lits.sampleOps(), Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "succ"), []), Core.Exprs.natLit(2))) => false
+    natPending(Check.Lits.sampleOps(), Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "succ"), []), Core.Exprs.fvar(2))) => true
 
 fn allLits(xs: List<Expr>) -> Bool
     ? "Every term a Nat literal."
@@ -8690,7 +8721,7 @@ verify allLits
 
 fn unfoldsOn(st: St, e: Expr) -> Bool
     ? "e is not a literal and its head is a definition delta can unfold, other than a Nat operation the kernel computes."
-    match natOpName(e)
+    match natOpName(st, e)
         Option.Some(_) -> false
         Option.None -> match isDelta(st, e)
             Option.Some(_) -> true
