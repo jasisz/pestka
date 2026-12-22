@@ -65,6 +65,9 @@
 # hunt_groundNatAdd* (Nat.add at a level, also run with --ground, which
 # must unfold it), hunt_prefix* (a literal before a constant it stands for:
 # rejected on any number of workers, see below).
+# bytes_* come from Gruszka scripts/byte_vectors.py. Two further probes use
+# the same prelude. In bytes_collapsed the conversion maps every code to
+# zero. In bytes_early the empty literal comes before UInt8.ofNat.
 # issue5_* (wellformed/ and illtyped/) are the vectors of Gruszka's issue 5
 # (jasisz/gruszka#5, reported by Mrmaxmeier): a literal whose type, Nat or
 # String, is unsafe, missing, a safe definition, or a Nat whose second
@@ -140,7 +143,7 @@ for dir in export/wellformed:0 export/illtyped:1; do
       fail=1
     fi
   done
-  for f in "$root"/tests/"$name"/hunt_ground*.ndjson "$root"/tests/"$name"/natop_*.ndjson; do
+  for f in "$root"/tests/"$name"/hunt_ground*.ndjson "$root"/tests/"$name"/natop_*.ndjson "$root"/tests/"$name"/bytes_*.ndjson; do
     "$root/bin/capped" 2000 20 "$bin" $PESTKA_ARGS --ground "$f" 1 >/dev/null 2>&1
     got=$?
     if [ "$got" -eq "$want" ]; then
@@ -168,6 +171,12 @@ check_native illtyped/natop_changed_fuel "4/14 add sub beq ble"
 check_native wellformed/natop_real_mul_fake_add "0/14"
 check_native wellformed/natop_budget "0/14"
 check_native illtyped/natop_loop "0/14"
+check_native wellformed/bytes_native "0/14 native ByteArray 2/2 size getAsNat!"
+check_native illtyped/bytes_size "0/14 native ByteArray 1/2 getAsNat!"
+check_native illtyped/bytes_get "0/14 native ByteArray 1/2 size"
+check_native illtyped/bytes_of_nat "0/14 native ByteArray 1/2 size"
+check_native illtyped/bytes_one "0/14 native ByteArray 1/2 size"
+check_native illtyped/bytes_oob "0/14 native ByteArray 1/2 size"
 # A literal before a constant it stands for (String.ofList, Char.ofNat or
 # List.cons placed after it), with later declarations finding the same facts
 # where the constant is placed: rejected on any number of workers. A

@@ -1,9 +1,9 @@
 module NatOps
     intent =
-        "Which literal operations this file justifies. A candidate is still"
-        "outside the environment. Compare its body on fresh variables with"
+        "Which literal operations this file justifies. Check each body in its own"
+        "prefix. Compare it on fresh variables with"
         "the recursion equations, using only operations admitted earlier."
-    exposes [consider, summary]
+    exposes [consider, finishBytes, summary]
     depends [Core.Names, Core.Levels, Core.Exprs, Core.Apps, Core.Decls, Check.State, Check.Lits, Check.Tc]
     effects []
 
@@ -38,7 +38,11 @@ two: Expr = Core.Exprs.natLit(2)
 fn summary(env: Env) -> String
     ? "The set of admitted operations in a fixed order, for diagnostics and Kompot."
     ops = enabled(Check.Lits.natOps, env.nativeAt, [])
-    String.join(List.prepend("native Nat {List.len(ops)}/{List.len(Check.Lits.natOps)}", ops), " ")
+    ns = String.join(List.prepend("native Nat {List.len(ops)}/{List.len(Check.Lits.natOps)}", ops), " ")
+    bs = enabled(byteOps, env.byteAt, [])
+    match Bool.or(Check.State.envHas(env, Check.Lits.name2("ByteArray", "size")), Check.State.envHas(env, Check.Lits.name2("ByteArray", "getAsNat!")))
+        false -> ns
+        true -> String.join(List.prepend("{ns} native ByteArray {List.len(bs)}/2", bs), " ")
 
 verify summary
     summary(Check.Lits.sampleOps().env) => "native Nat 5/14 add mul div beq land"
@@ -53,6 +57,142 @@ fn enabled(ops: List<String>, at: Map<String, Int>, acc: List<String>) -> List<S
 
 verify enabled
     enabled(["add"], {}, []) => []
+
+decision ByteEquationsOnLists
+    date = "2026-12-22"
+    reason =
+        "An operation may precede UInt8.ofNat. Check the declaration at"
+        "its own cut, then open a fresh checker just past both names."
+        "The equations use the checked list constructors, with a fresh"
+        "tail, head and index. Checking every head code avoids assuming"
+        "anything about the file's representation of UInt8. The empty"
+        "case and the successor step cover even indices beyond a word."
+        "Only a successful check changes the table seen by workers."
+    chosen = "ByteEquationsOnLists"
+    rejected = ["BytesByName", "RequireConversionFirst"]
+    impacts = [finishBytes, byteCheck, byteEquations, heads]
+
+byteOps: List<String> = ["size", "getAsNat!"]
+
+fn finishBytes(env: Env) -> Env
+    ? "Once, after Nat admission and before workers. Neither byte rule is available during its own check."
+    match position(env, Check.Lits.ofByte)
+        Option.None -> env
+        Option.Some(p) -> byteCandidate(byteCandidate(env, p.at, "size"), p.at, "getAsNat!")
+
+verify finishBytes
+    finishBytes(Check.State.envEmpty()).byteAt => {}
+
+fn position(env: Env, n: Name) -> Option<Placed>
+    ? "The constant and its position, to restore its original prefix."
+    positionIn(Option.withDefault(Map.get(env.byHash, Core.Names.hashOf(n)), []), n)
+
+verify position
+    position(Check.State.envEmpty(), Check.Lits.ofByte) => Option.None
+
+fn positionIn(ps: List<Placed>, n: Name) -> Option<Placed>
+    ? "Resolve a collision by the full name."
+    match ps
+        [] -> Option.None
+        [p, ..rest] -> match p.name == n
+            true -> Option.Some(p)
+            false -> positionIn(rest, n)
+
+verify positionIn
+    positionIn([], Check.Lits.ofByte) => Option.None
+
+fn byteCandidate(env: Env, conversion: Int, op: String) -> Env
+    ? "Only safe definitions without level parameters at the exact operation type."
+    match position(env, Check.Lits.name2("ByteArray", op))
+        Option.Some(p) -> match p.c
+            Const.CDefn(h, _, _, Safety.Safe, _) -> match Bool.and(h.params == [], h.ty == byteType(op))
+                true -> byteAttempt(env, op, p.at, Int.max(conversion, p.at), Check.State.admitValue(p.c))
+                false -> env
+            _ -> env
+        Option.None -> env
+
+verify byteCandidate
+    byteCandidate(Check.State.envEmpty(), 0, "size").byteAt => {}
+
+fn byteType(op: String) -> Expr
+    ? "ByteArray to Nat for size. Reading takes one more Nat."
+    out = match op
+        "size" -> nat
+        _ -> Core.Exprs.pi(Core.Names.anon(), nat, nat, Binder.Default)
+    Core.Exprs.pi(Core.Names.anon(), Core.Exprs.cnst(Check.Lits.byteArray, []), out, Binder.Default)
+
+verify byteType
+    byteType("size") == byteType("getAsNat!") => false
+
+fn byteAttempt(env: Env, op: String, at: Int, last: Int, v: Option<Expr>) -> Env
+    ? "Failure leaves ordinary unfolding. The rule starts strictly after the later declaration."
+    match v
+        Option.None -> env
+        Option.Some(f) -> match byteCheck(env, op, at, last, f)
+            Result.Ok(_) -> Env.update(env, byteAt = Map.set(env.byteAt, op, last))
+            Result.Err(_) -> env
+
+verify byteAttempt
+    byteAttempt(Check.State.envEmpty(), "size", 0, 0, Option.None).byteAt => {}
+
+fn byteCheck(env: Env, op: String, at: Int, last: Int, f: Expr) -> Result<St, Fail>
+    ? "Check the candidate before its own declaration. Carry only the work count into the equation check."
+    budget = match op
+        "size" -> 32768
+        _ -> 1048576
+    st = St.update(Check.State.fresh(env, [], Safety.Safe), upTo = at, validating = true, stop = budget)
+    ty = byteType(op)
+    t = Check.Tc.check(st, ty)?
+    s = Check.Tc.ensureSort(t.st, t.e)?
+    checked = require(Check.Tc.valueFits(s.st, f, ty)?)?
+    prefix = St.update(Check.State.fresh(env, [], Safety.Safe), upTo = last + 1, validating = true, stop = budget, ticks = checked.ticks)
+    match Check.Lits.sequenceOK(prefix, true)
+        true -> byteEquations(prefix, op, f)
+        false -> Result.Err(missed())
+
+verify byteCheck
+    byteCheck(Check.State.envEmpty(), "size", 0, 0, zero) => Result.Err(Fail.Reject("unknown constant 'ByteArray'"))
+
+fn byteEquations(st: St, op: String, f: Expr) -> Result<St, Fail>
+    ? "Under arbitrary t and x, compare on [], t and x :: t."
+    t = variable(st, Check.Lits.listByte)
+    x = variable(t.st, Check.Lits.byteTy)
+    empty = Core.Exprs.app(f, Check.Lits.wrapBytes(Check.Lits.byteNil))
+    tail = Core.Exprs.app(f, Check.Lits.wrapBytes(t.e))
+    full = Core.Exprs.app(f, Check.Lits.wrapBytes(call(Check.Lits.byteCons, x.e, t.e)))
+    match op
+        "size" -> equal(equal(x.st, empty, zero)?, full, succ(tail))
+        _ -> getEquations(variable(x.st, nat), f, t.e, empty, tail, full)
+
+verify byteEquations
+    byteEquations(Check.Tc.natSt(), "size", Core.Exprs.lam(Core.Names.anon(), Core.Exprs.cnst(Check.Lits.byteArray, []), one, Binder.Default)) => Result.Err(missed())
+
+fn getEquations(i: RE, f: Expr, t: Expr, empty: Expr, tail: Expr, full: Expr) -> Result<St, Fail>
+    ? "Reading the empty array always gives zero. A successor index skips one element."
+    a = equal(i.st, Core.Exprs.app(empty, i.e), zero)?
+    b = equal(a, Core.Exprs.app(full, succ(i.e)), Core.Exprs.app(tail, i.e))?
+    heads(b, f, t, 0)
+
+verify getEquations
+    getEquations(variable(Check.Tc.natSt(), nat), alwaysZero(), Check.Lits.byteNil, Core.Exprs.lam(Core.Names.anon(), nat, one, Binder.Default), zero, zero) => Result.Err(missed())
+
+fn heads(st: St, f: Expr, t: Expr, b: Int) -> Result<St, Fail>
+    ? "For every byte, reading index zero of its cons on the same arbitrary tail gives the byte."
+    match b == 256
+        true -> Result.Ok(st)
+        false -> nextHead(st, f, t, b, Core.Exprs.natLit(b))
+
+verify heads
+    heads(Check.Tc.natSt(), zero, zero, 256) => Result.Ok(Check.Tc.natSt())
+
+fn nextHead(st: St, f: Expr, t: Expr, b: Int, n: Expr) -> Result<St, Fail>
+    ? "Keep the work budget and all the open variables through the last comparison."
+    xs = call(Check.Lits.byteCons, Check.Lits.byteOf(n), t)
+    s = equal(st, call(f, Check.Lits.wrapBytes(xs), zero), n)?
+    heads(s, f, t, b + 1)
+
+verify nextHead
+    nextHead(Check.Tc.natSt(), alwaysZero(), Check.Lits.byteNil, 255, Core.Exprs.natLit(255)) => Result.Err(missed())
 
 fn consider(env: Env, h: Head, c: Const) -> Env
     ? "Just before a safe definition enters, try its body once. No part of the temporary checker goes into a worker."

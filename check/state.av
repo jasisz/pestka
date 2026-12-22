@@ -258,6 +258,7 @@ record Env
     traps: Map<Int, List<Tuple<Name, Int>>>
     ids: Map<Name, Int>
     nativeAt: Map<String, Int>
+    byteAt: Map<String, Int>
     checkedNat: Bool
     checkedBool: Bool
     natOther: Bool
@@ -291,7 +292,7 @@ decision PlacedConstants
 
 fn envEmpty() -> Env
     ? "The empty environment."
-    Env(byHash = {}, size = 0, qstated = [], held = {}, kompot = 0, traps = {}, ids = {}, nativeAt = {}, checkedNat = false, checkedBool = false, natOther = false, stringOther = false)
+    Env(byHash = {}, size = 0, qstated = [], held = {}, kompot = 0, traps = {}, ids = {}, nativeAt = {}, byteAt = {}, checkedNat = false, checkedBool = false, natOther = false, stringOther = false)
 
 verify envEmpty
     envHas(envEmpty(), Core.Names.anon()) => false
@@ -390,7 +391,7 @@ fn envSet(env: Env, n: Name, c: Const) -> Env
     key = Core.Names.hashOf(n)
     at = env.size
     b = envBucket(env, key)
-    Env(byHash = Map.set(env.byHash, key, List.prepend(Placed(name = n, c = c, at = at), b)), size = at + 1, qstated = env.qstated, held = env.held, kompot = env.kompot, traps = env.traps, ids = env.ids, nativeAt = env.nativeAt, checkedNat = env.checkedNat, checkedBool = env.checkedBool, natOther = env.natOther, stringOther = env.stringOther)
+    Env(byHash = Map.set(env.byHash, key, List.prepend(Placed(name = n, c = c, at = at), b)), size = at + 1, qstated = env.qstated, held = env.held, kompot = env.kompot, traps = env.traps, ids = env.ids, nativeAt = env.nativeAt, byteAt = env.byteAt, checkedNat = env.checkedNat, checkedBool = env.checkedBool, natOther = env.natOther, stringOther = env.stringOther)
 
 verify envSet
     envHas(envSet(envSet(envEmpty(), Core.Names.str(Core.Names.anon(), "a"), Const.CAxiom(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), false)), Core.Names.str(Core.Names.anon(), "b"), Const.CAxiom(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), false)), Core.Names.str(Core.Names.anon(), "a")) => true
@@ -412,7 +413,7 @@ verify quotSeen
 
 fn quotMark(env: Env, n: Name) -> Env
     ? "Marks the name as stated by a quotient record."
-    Env(byHash = env.byHash, size = env.size, qstated = List.prepend(n, env.qstated), held = env.held, kompot = env.kompot, traps = env.traps, ids = env.ids, nativeAt = env.nativeAt, checkedNat = env.checkedNat, checkedBool = env.checkedBool, natOther = env.natOther, stringOther = env.stringOther)
+    Env(byHash = env.byHash, size = env.size, qstated = List.prepend(n, env.qstated), held = env.held, kompot = env.kompot, traps = env.traps, ids = env.ids, nativeAt = env.nativeAt, byteAt = env.byteAt, checkedNat = env.checkedNat, checkedBool = env.checkedBool, natOther = env.natOther, stringOther = env.stringOther)
 
 verify quotMark
     quotSeen(quotMark(envEmpty(), Core.Names.anon()), Core.Names.anon()) => true

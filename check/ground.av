@@ -12,7 +12,7 @@ module Ground
         "quotient, a free variable) stops it, and the caller goes the lazy"
         "way it went before (GroundByNeed)."
     exposes [GV, ground, natOf, boolOf]
-    depends [Core.Names, Core.Levels, Core.Exprs, Core.Univ, Core.Apps, Core.Decls, Check.State, Check.Lits]
+    depends [Bytes, Core.Names, Core.Levels, Core.Exprs, Core.Univ, Core.Apps, Core.Decls, Check.State, Check.Lits]
     effects []
 
 decision GroundByNeed
@@ -77,6 +77,9 @@ type Frame
     FProj(Int)
     FNat(String, Int)
     FNat2(String, Int)
+    FSize
+    FGet(Int)
+    FIndex(Bytes)
     FSucc
     FKeep(Expr)
 
@@ -478,6 +481,9 @@ fn natOpOf(st: St, n: Name) -> Option<String>
         Name.Str(Name.Str(Name.Anon, "Nat", _), op, _) -> match Check.Lits.native(st, op)
             true -> Option.Some(op)
             false -> Option.None
+        Name.Str(Name.Str(Name.Anon, "ByteArray", _), op, _) -> match Check.Lits.byteNative(st, op)
+            true -> Option.Some(op)
+            false -> Option.None
         _ -> Option.None
 
 verify natOpOf
@@ -485,8 +491,14 @@ verify natOpOf
     natOpOf(Check.Lits.sampleOps(), Check.Lits.name2("Nat", "log2")) => Option.None
 
 fn constStep(st: St, m: GM, n: Name, lv: List<Level>) -> MC
-    ? "A validated operation at no levels forces its two operands when both are waiting. Every other constant goes by its declaration."
+    ? "A validated operation at no levels forces its operands when all are waiting. Every other constant goes by its declaration."
     match natOpAt(st, n, lv)
+        Option.Some("size") -> match m.stack
+            [Frame.FArg(a), ..rest] -> forceCell(GM.update(m, stack = List.prepend(Frame.FSize, rest)), a)
+            _ -> partial(m, Core.Exprs.cnst(n, lv))
+        Option.Some("getAsNat!") -> match m.stack
+            [Frame.FArg(a), Frame.FArg(i), ..rest] -> forceCell(GM.update(m, stack = List.prepend(Frame.FGet(i), rest)), a)
+            _ -> partial(m, Core.Exprs.cnst(n, lv))
         Option.Some(op) -> match m.stack
             [Frame.FArg(a), Frame.FArg(b), ..rest] -> forceCell(GM.update(m, stack = List.prepend(Frame.FNat(op, b), rest)), a)
             _ -> partial(m, Core.Exprs.cnst(n, lv))
@@ -631,6 +643,15 @@ fn retStep(st: St, m: GM, x: Int, v: Cell, f: Frame) -> MC
         Frame.FNat2(op, a) -> match v
             Cell.VLit(b) -> natDone(m, Check.Lits.natOp(op, a, b))
             _ -> stop(m, "Nat operand not a literal")
+        Frame.FSize -> match v
+            Cell.VSeq(Expr.BytesLit(_, b)) -> retNew(alloc(m, Cell.VLit(Bytes.len(b))))
+            _ -> stop(m, "size of a non-literal")
+        Frame.FGet(i) -> match v
+            Cell.VSeq(Expr.BytesLit(_, b)) -> forceCell(pushFrame(m, Frame.FIndex(b)), i)
+            _ -> stop(m, "read of a non-literal")
+        Frame.FIndex(b) -> match v
+            Cell.VLit(i) -> retNew(alloc(m, Cell.VLit(Check.Lits.byteValue(b, i))))
+            _ -> stop(m, "index not a literal")
         Frame.FSucc -> match v
             Cell.VLit(n) -> natDone(m, Check.Lits.succOf(n))
             _ -> stop(m, "succ of a non-literal")
@@ -862,6 +883,7 @@ fn frameRoots(f: Frame, k: MK) -> MK
         Frame.FUpd(u) -> push(k, u)
         Frame.FRec(_, _, pre) -> pushAll(k, pre)
         Frame.FNat(_, b) -> push(k, b)
+        Frame.FGet(i) -> push(k, i)
         _ -> k
 
 verify frameRoots

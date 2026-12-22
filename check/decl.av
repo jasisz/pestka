@@ -111,7 +111,16 @@ fn natPrefix(ds: List<Decl>, i: Int, end: Int) -> Int
             Name.Str(Name.Str(Name.Anon, "Nat", _), op, _) -> match Check.Lits.isNatOp(op)
                 true -> natPrefix(rest, i + 1, i + 1)
                 false -> natPrefix(rest, i + 1, end)
+            Name.Str(Name.Str(Name.Anon, "ByteArray", _), "size", _) -> natPrefix(rest, i + 1, i + 1)
+            Name.Str(Name.Str(Name.Anon, "ByteArray", _), "getAsNat!", _) -> natPrefix(rest, i + 1, i + 1)
+            Name.Str(Name.Str(Name.Anon, "UInt8", _), "ofNat", _) -> natPrefix(rest, i + 1, i + 1)
             _ -> natPrefix(rest, i + 1, end)
+        [Decl.Axiom(h, _), ..rest] -> match h.name == Check.Lits.ofByte
+            true -> natPrefix(rest, i + 1, i + 1)
+            false -> natPrefix(rest, i + 1, end)
+        [Decl.Opaq(h, _, _, _), ..rest] -> match h.name == Check.Lits.ofByte
+            true -> natPrefix(rest, i + 1, i + 1)
+            false -> natPrefix(rest, i + 1, end)
         [_, ..rest] -> natPrefix(rest, i + 1, end)
 
 verify natPrefix
@@ -2032,7 +2041,7 @@ fn admitAll(run: Run, decls: List<Decl>) -> Admitted
     ? "One declaration at a time; the first failure stops the building and is kept with its position. A declaration is checked against the environment, which it only reads, and added after: a failure leaves the run as it was without a copy of it kept, so the environment always has one owner and is added to in place. One that wants a proof block is built again once the environment holds it, which every worker then holds too (WantedBlocksStopTheCheck in Check.State)."
     ! [Console.error, Disk.readBytesAt, Time.unixMs]
     match decls
-        [] -> Admitted(run = run, failure = Option.None, at = run.pos)
+        [] -> Admitted(run = Run.update(run, env = Check.NatOps.finishBytes(run.env)), failure = Option.None, at = run.pos)
         [d, ..rest] -> match prepared(run.env, d)
             Result.Ok(a) -> admitAll(applied(run, a), rest)
             Result.Err(Fail.Wants(w, _)) -> admitHeld(run, d, rest, w, readSpot(w))

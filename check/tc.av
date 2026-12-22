@@ -6,7 +6,7 @@ module Tc
         "structures, equality normalizes, inference checks equality), so"
         "they live in one module. Every function threads the checker state."
     exposes [RI, LD, natSt, reachesRecursor, inferType, check, valueFits, ensureSort, isProp, whnf, whnfCore, whnfCoreM, unfoldDefinition, tick, isDefEq, sortLevel, withFacts, recFacts, majorInduct]
-    depends [Core.Names, Core.Levels, Core.Exprs, Core.Univ, Core.Subst, Core.Apps, Core.Decls, Core.Lazy, Core.Cache, Check.State, Check.Lits, Core.Hash, Check.Shapes, Check.Ground]
+    depends [Bytes, Core.Names, Core.Levels, Core.Exprs, Core.Univ, Core.Subst, Core.Apps, Core.Decls, Core.Lazy, Core.Cache, Check.State, Check.Lits, Core.Hash, Check.Shapes, Check.Ground]
     effects []
 
 decision CongruenceAfterSteps
@@ -3067,9 +3067,10 @@ verify rigidGo
     Result.withDefault(rigidGo(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.cnst(Check.Lits.name1("c"), []), Option.None, [], MS(next = 0, forced = {}), true, false, false), Go(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), ms = MS(next = 0, forced = {}), run = true, t = Core.Exprs.cnst(Check.Lits.name1("c"), []), env = [], rest = [])).run => false
 
 fn natNamed(st: St, f: Expr) -> Bool
-    ? "Nat.succ or a validated binary operation in scope, at no levels."
+    ? "Nat.succ or a validated Nat or ByteArray operation in scope, at no levels."
     match f
         Expr.Const(_, Name.Str(Name.Str(Name.Anon, "Nat", _), op, _), []) -> Bool.or(op == "succ", Check.Lits.native(st, op))
+        Expr.Const(_, Name.Str(Name.Str(Name.Anon, "ByteArray", _), op, _), []) -> Check.Lits.byteNative(st, op)
         _ -> false
 
 verify natNamed
@@ -3172,12 +3173,22 @@ decision ArgumentsByNeed
 
 fn natNeedGo(f: Expr, c: Option<Const>, stack: List<Clo>, v: MRs, cheapRec: Bool, cheapProj: Bool) -> Result<Go, Fail>
     ? "Nat arithmetic on arguments the machine brought to whnf itself: literals go to the operation, anything else unfolds the head."
-    match allNat(v.es)
+    match literalArgs(v.es)
         true -> natTryGo(v.st, f, c, stack, MXs(es = v.es, ms = v.ms), cheapRec, cheapProj)
         false -> natStuck(v.st, f, c, stack, v.ms, cheapRec, cheapProj)
 
 verify natNeedGo
     Result.withDefault(natNeedGo(Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), Option.None, [], MRs(es = [Core.Exprs.natLit(1), Core.Exprs.natLit(2)], st = Check.Lits.sampleOps(), ms = MS(next = 0, forced = {})), false, false), Go(st = Check.Lits.sampleOps(), ms = MS(next = 0, forced = {}), run = true, t = Core.Exprs.cnst(Check.Lits.name1("c"), []), env = [], rest = [])).t => Core.Exprs.natLit(3)
+
+fn literalArgs(es: List<Expr>) -> Bool
+    ? "A byte array may occupy the first slot. The operation itself checks the argument kinds."
+    match es
+        [Expr.BytesLit, ..rest] -> allNat(rest)
+        _ -> allNat(es)
+
+verify literalArgs
+    literalArgs([Core.Exprs.bytesLit(Bytes.fromList([])), Core.Exprs.natLit(3)]) => true
+    literalArgs([Core.Exprs.bytesLit(Bytes.fromList([])), Core.Exprs.fvar(1)]) => false
 
 fn allNat(es: List<Expr>) -> Bool
     ? "Every term a Nat literal or Nat.zero."
@@ -3204,7 +3215,9 @@ fn needNext(r: MR, rest: List<Clo>, acc: List<Expr>) -> Result<MRs, Fail>
     ? "One more closure brought to whnf; one that is not a literal ends the arguments there, as Nat arithmetic stops at its first argument that is not one, so the rest are not worked out."
     match Check.Lits.natValue(r.e)
         Option.Some -> needAll(r.st, rest, r.ms, List.prepend(r.e, acc))
-        Option.None -> Result.Ok(MRs(es = List.reverse(List.prepend(r.e, acc)), st = r.st, ms = r.ms))
+        Option.None -> match r.e
+            Expr.BytesLit -> needAll(r.st, rest, r.ms, List.prepend(r.e, acc))
+            _ -> Result.Ok(MRs(es = List.reverse(List.prepend(r.e, acc)), st = r.st, ms = r.ms))
 
 verify needNext
     Result.withDefault(needNext(MR(e = Core.Exprs.fvar(0), st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), ms = MS(next = 0, forced = {})), [Clo.Clo(-1, Core.Exprs.natLit(1), [])], []), MRs(es = [], st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), ms = MS(next = 0, forced = {}))).es => [Core.Exprs.fvar(0)]
@@ -3219,6 +3232,7 @@ fn needOne(st: St, c: Clo, ms: MS) -> Result<MR, Fail>
             false -> match Map.get(ms.forced, id)
                 Option.Some(x) -> match x
                     Expr.NatLit -> Result.Ok(MR(e = x, st = st, ms = ms))
+                    Expr.BytesLit -> Result.Ok(MR(e = x, st = st, ms = ms))
                     _ -> needCached(st, id, MX(e = x, ms = ms))
                 Option.None -> needBy(st, id, e, cenv, ms)
 
@@ -3245,6 +3259,7 @@ fn arithHead(st: St, e: Expr) -> Bool
     ? "An application of a Nat operation the kernel computes on literals, or of a notation class of arithmetic: cheap to work out again, not worth a place in the whnf cache."
     match Core.Apps.fnOf(e)
         Expr.Const(_, Name.Str(Name.Str(Name.Anon, "Nat", _), op, _), []) -> Bool.or(op == "succ", Check.Lits.native(st, op))
+        Expr.Const(_, Name.Str(Name.Str(Name.Anon, "ByteArray", _), op, _), []) -> Check.Lits.byteNative(st, op)
         Expr.Const(_, Name.Str(Name.Str(Name.Anon, ns, _), op, _), _) -> arithName(ns, op)
         _ -> false
 
@@ -3421,14 +3436,33 @@ verify litArgs
     litArgs(3) => [Core.Exprs.natLit(2)]
 
 fn natArity(st: St, f: Expr, stack: List<Clo>) -> Int
-    ? "How many arguments reduceNat takes for this head and the waiting arguments: 1 for Nat.succ, 2 for a binary Nat operation, 0 when it does not apply; the arguments are counted only for a Nat operation."
+    ? "At full application, one for Nat.succ or ByteArray.size, two for binary Nat operations or ByteArray.getAsNat!. Zero when reduction does not apply."
     match f
         Expr.Const(_, Name.Str(Name.Str(Name.Anon, "Nat", _), op, _), []) -> natArityAt(st, op, List.len(stack))
+        Expr.Const(_, Name.Str(Name.Str(Name.Anon, "ByteArray", _), op, _), []) -> match Check.Lits.byteNative(st, op)
+            true -> byteArity(op, List.len(stack))
+            false -> 0
         _ -> 0
 
 verify natArity
     natArity(Check.Lits.sampleOps(), Core.Exprs.cnst(Check.Lits.name2("Nat", "add"), []), [Clo.Clo(-1, Core.Exprs.natLit(1), []), Clo.Clo(-1, Core.Exprs.natLit(2), [])]) => 2
     natArity(Check.Lits.sampleOps(), Core.Exprs.cnst(Check.Lits.name1("c"), []), []) => 0
+
+fn byteArity(op: String, n: Int) -> Int
+    ? "Only a saturated operation computes on a byte literal."
+    match op
+        "size" -> match n == 1
+            true -> 1
+            false -> 0
+        "getAsNat!" -> match n == 2
+            true -> 2
+            false -> 0
+        _ -> 0
+
+verify byteArity
+    byteArity("size", 1) => 1
+    byteArity("getAsNat!", 1) => 0
+    byteArity("getAsNat!", 2) => 2
 
 fn natArityAt(st: St, op: String, n: Int) -> Int
     ? "1 for succ of one argument, 2 for a binary operation of two, else 0."
@@ -3858,9 +3892,10 @@ verify anyVar
     anyVar([Core.Exprs.natLit(1), Core.Exprs.bvar(0)], 1) => true
 
 fn natComputed(st: St, f: Expr) -> Bool
-    ? "A Nat operation the kernel computes on literals (natArity)."
+    ? "A Nat or ByteArray operation the kernel computes on literals (natArity)."
     match f
         Expr.Const(_, Name.Str(Name.Str(Name.Anon, "Nat", _), op, _), []) -> Check.Lits.native(st, op)
+        Expr.Const(_, Name.Str(Name.Str(Name.Anon, "ByteArray", _), op, _), []) -> Check.Lits.byteNative(st, op)
         _ -> false
 
 verify natComputed
@@ -6345,14 +6380,45 @@ verify natArg
     resultExpr(natArg(St.update(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), depth = 9000), Core.Exprs.natLit(2))) => Core.Exprs.natLit(2)
 
 fn reduceNatIn(st: St, e: Expr) -> Result<RO, Fail>
-    ? "Nat.succ and the binary Nat functions on literal arguments."
+    ? "Nat and validated ByteArray operations on literal arguments."
     match e
         Expr.App(_, Expr.Const(_, Name.Str(Name.Str(Name.Anon, "Nat", _), "succ", _), []), a) -> natSucc(natArg(st, a)?)
         Expr.App(_, Expr.App(_, Expr.Const(_, Name.Str(Name.Str(Name.Anon, "Nat", _), op, _), []), a), b) -> natBin(st, op, a, b)
+        Expr.App(_, Expr.Const(_, Name.Str(Name.Str(Name.Anon, "ByteArray", _), "size", _), []), a) -> byteCall(st, "size", a, Option.None)
+        Expr.App(_, Expr.App(_, Expr.Const(_, Name.Str(Name.Str(Name.Anon, "ByteArray", _), "getAsNat!", _), []), a), i) -> byteCall(st, "getAsNat!", a, Option.Some(i))
         _ -> Result.Ok(RO(o = Option.None, st = st))
 
 verify reduceNatIn
     resultOpt(reduceNatIn(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "succ"), []), Core.Exprs.natLit(4)))) => Option.Some(Core.Exprs.natLit(5))
+
+fn byteCall(st: St, op: String, a: Expr, index: Option<Expr>) -> Result<RO, Fail>
+    ? "A failed equation or a partially visible prefix means ordinary unfolding."
+    match Check.Lits.byteNative(st, op)
+        true -> byteFirst(natArg(st, a)?, index)
+        false -> Result.Ok(RO(o = Option.None, st = st))
+
+verify byteCall
+    resultOpt(byteCall(Check.Lits.sampleOps(), "size", Core.Exprs.bytesLit(Bytes.fromList([1])), Option.None)) => Option.None
+
+fn byteFirst(a: RE, index: Option<Expr>) -> Result<RO, Fail>
+    ? "Read the size or force the index only once a byte literal is found."
+    match a.e
+        Expr.BytesLit(_, b) -> match index
+            Option.None -> Result.Ok(RO(o = Option.Some(Core.Exprs.natLit(Bytes.len(b))), st = a.st))
+            Option.Some(i) -> Result.Ok(byteIndex(b, natArg(a.st, i)?))
+        _ -> Result.Ok(RO(o = Option.None, st = a.st))
+
+verify byteFirst
+    resultOpt(byteFirst(RE(e = Core.Exprs.bytesLit(Bytes.fromList([1, 0])), st = Check.Lits.sampleOps()), Option.None)) => Option.Some(Core.Exprs.natLit(2))
+
+fn byteIndex(b: Bytes, i: RE) -> RO
+    ? "An open index still needs the definition."
+    match Check.Lits.natValue(i.e)
+        Option.None -> RO(o = Option.None, st = i.st)
+        Option.Some(n) -> RO(o = Option.Some(Core.Exprs.natLit(Check.Lits.byteValue(b, n))), st = i.st)
+
+verify byteIndex
+    byteIndex(Bytes.fromList([255]), RE(e = Core.Exprs.natLit(0), st = Check.Lits.sampleOps())).o => Option.Some(Core.Exprs.natLit(255))
 
 fn natSucc(a: RE) -> Result<RO, Fail>
     ? "succ of a literal, refused past the size bound as the reference refuses it (NatSizeAsReference in Check.Lits)."
@@ -8690,6 +8756,12 @@ fn natOpName(st: St, e: Expr) -> Option<String>
         Expr.App(_, Expr.App(_, Expr.Const(_, Name.Str(Name.Str(Name.Anon, "Nat", _), op, _), []), _), _) -> match Check.Lits.native(st, op)
             true -> Option.Some(op)
             false -> Option.None
+        Expr.App(_, Expr.Const(_, Name.Str(Name.Str(Name.Anon, "ByteArray", _), "size", _), []), _) -> match Check.Lits.byteNative(st, "size")
+            true -> Option.Some("ByteArray.size")
+            false -> Option.None
+        Expr.App(_, Expr.App(_, Expr.Const(_, Name.Str(Name.Str(Name.Anon, "ByteArray", _), "getAsNat!", _), []), _), _) -> match Check.Lits.byteNative(st, "getAsNat!")
+            true -> Option.Some("ByteArray.getAsNat!")
+            false -> Option.None
         _ -> Option.None
 
 verify natOpName
@@ -8717,11 +8789,12 @@ verify natPending
     natPending(Check.Lits.sampleOps(), Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "succ"), []), Core.Exprs.fvar(2))) => true
 
 fn allLits(xs: List<Expr>) -> Bool
-    ? "Every term a Nat literal."
+    ? "Every term a Nat or ByteArray literal."
     match xs
         [] -> true
         [x, ..rest] -> match x
             Expr.NatLit -> allLits(rest)
+            Expr.BytesLit -> allLits(rest)
             _ -> false
 
 verify allLits

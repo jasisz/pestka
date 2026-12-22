@@ -3,7 +3,7 @@ module Lits
         "Names the kernel knows by heart, the expansion of Nat, String and ByteArray"
         "literals into constructor applications, and the Nat operations the"
         "reference kernel computes on literals instead of unfolding."
-    exposes [nat, string, natZero, natSucc, boolTrue, boolFalse, stringOfList, quot, quotMk, eagerReduce, dontcare, name1, name2, natLitToCtor, sequenceOK, expand, byteArray, ofByte, byteTy, listByte, byteNil, byteCons, wrapBytes, byteOf, natValue, natOp, natOps, isNatOp, native, sampleOps, boolExpr, natTooBig, succOf]
+    exposes [nat, string, natZero, natSucc, boolTrue, boolFalse, stringOfList, quot, quotMk, eagerReduce, dontcare, name1, name2, natLitToCtor, sequenceOK, expand, byteArray, ofByte, byteTy, listByte, byteNil, byteCons, wrapBytes, byteOf, natValue, natOp, natOps, isNatOp, native, byteNative, byteValue, sampleOps, boolExpr, natTooBig, succOf]
     depends [Bytes, Core.Names, Core.Levels, Core.Exprs, Core.Decls, Check.State]
     effects []
 
@@ -328,6 +328,32 @@ fn isNatOp(op: String) -> Bool
 verify isNatOp
     isNatOp("add") => true
     isNatOp("log2") => false
+
+fn byteNative(st: St, op: String) -> Bool
+    ? "Visible after both the operation and UInt8.ofNat. ByteArray and Nat use separate tables even for a forged name."
+    match Map.get(st.env.byteAt, op)
+        Option.None -> false
+        Option.Some(at) -> match at < st.upTo
+            true -> true
+            false -> match st.kompot
+                Kompot.On(k) -> Bool.and(Bool.and(k.trap, at < k.cut), Map.has(st.block, name2("ByteArray", op)))
+                Kompot.Off -> false
+
+verify byteNative
+    byteNative(sampleOps(), "size") => false
+    byteNative(St.update(sampleOps(), env = Env.update(sampleOps().env, byteAt = {"size" => 2}), upTo = 2), "size") => false
+    byteNative(St.update(sampleOps(), env = Env.update(sampleOps().env, byteAt = {"size" => 2}), upTo = 3), "size") => true
+
+fn byteValue(b: Bytes, i: Int) -> Int
+    ? "Check the bound as a Nat before converting even a very large index to a byte offset."
+    match i < Bytes.len(b)
+        true -> Option.withDefault(Bytes.get(b, i), 0)
+        false -> 0
+
+verify byteValue
+    byteValue(Bytes.fromList([0, 255]), 1) => 255
+    byteValue(Bytes.fromList([1]), Bits.shiftLeft(1, 100)) => 0
+    byteValue(Bytes.fromList([]), 0) => 0
 
 fn native(st: St, op: String) -> Bool
     ? "The operation passed its equations and is in this declaration's prefix. A Kompot trap replaces the prefix with a block, keeping the real cut."
