@@ -17,7 +17,7 @@ module Susz
         "not depend on them. A subset check (readPart) reads INDEX to find"
         "the declarations asked for, reads MAIN only up to the last of them"
         "and holds every INDEX entry it relies on to the records."
-    exposes [isSusz, readFile, readImage, readPart, planOf, Plan, Ask, Image, At, vAt, posAt, place, ahead, ahead1, ahead2, octetAt]
+    exposes [isSusz, readBinders, readFile, readImage, readPart, planOf, Plan, Ask, Image, At, vAt, posAt, place, ahead, ahead1, ahead2, octetAt]
     exposes opaque [Pos]
     depends [Bytes, Core.Names, Core.Exprs, Core.Decls, Core.Lazy, Export.Tables, Export.Items, Export.Declarations, Export.Stream]
     effects [Disk.readBytesAt, Disk.size]
@@ -204,6 +204,7 @@ type Src
     File(String)
     Memory(Image)
     Part(String, Plan)
+    Binders(String, Int)
 
 fn sizeOf(src: Src) -> Result<Int, String>
     ? "How many bytes the source holds (BytesFromFileOrMemory)."
@@ -212,6 +213,7 @@ fn sizeOf(src: Src) -> Result<Int, String>
         Src.File(path) -> Disk.size(path)
         Src.Memory(m) -> Result.Ok(Bytes.len(m.front) + Bytes.len(m.back))
         Src.Part(path, _) -> Disk.size(path)
+        Src.Binders(path, _) -> Disk.size(path)
 
 verify sizeOf
     sizeOf(Src.Memory(Image(front = Bytes.fromList([1]), back = Bytes.fromList([2, 3])))) => Result.Ok(3)
@@ -223,6 +225,7 @@ fn bytesAt(src: Src, offset: Int, n: Int) -> Result<Bytes, String>
         Src.File(path) -> Disk.readBytesAt(path, offset, n)
         Src.Memory(m) -> Result.Ok(imageAt(m, offset, n))
         Src.Part(path, _) -> Disk.readBytesAt(path, offset, n)
+        Src.Binders(path, _) -> Disk.readBytesAt(path, offset, n)
 
 verify bytesAt
     bytesAt(Src.Memory(Image(front = Bytes.fromList([1, 2]), back = Bytes.fromList([3]))), 1, 2) => Result.Ok(Bytes.fromList([2, 3]))
@@ -247,6 +250,7 @@ fn nameOf(src: Src) -> String
         Src.File(path) -> path
         Src.Memory(_) -> "the export packed in memory"
         Src.Part(path, _) -> path
+        Src.Binders(path, _) -> path
 
 verify nameOf
     nameOf(Src.File("f")) => "f"
@@ -255,6 +259,11 @@ fn readFile(path: String) -> Outcome
     ? "Reads the whole file (BytesFromFileOrMemory)."
     ! [Disk.readBytesAt, Disk.size]
     readSource(Src.File(path))
+
+fn readBinders(path: String, count: Int) -> Outcome
+    ? "Read MAIN again only as far as the declarations in the check. Constructor syntax needs no PROOFS."
+    ! [Disk.readBytesAt, Disk.size]
+    readSource(Src.Binders(path, count))
 
 fn readImage(m: Image) -> Outcome
     ? "Reads an image packed in memory as a file is read (BytesFromFileOrMemory)."
@@ -550,12 +559,16 @@ fn mainOf(src: Src, d: Dir) -> Outcome
     ! [Disk.readBytesAt]
     match src
         Src.Part(_, plan) -> indexed(src, d, plan)
+        Src.Binders(_, count) -> mainFrom(src, Dir.update(d, upTo = count))
         _ -> mainFrom(src, d)
 
 fn mainFrom(src: Src, d: Dir) -> Outcome
     ? "MAIN from its first chunk."
     ! [Disk.readBytesAt]
-    refill(Rd(src = src, b = Bytes.fromList([]), base = 0, stop = d.main + d.mainLength, n = 0), Tables.update(Export.Tables.empty(), proofBase = Int.max(d.proofs, 0), proofLength = d.proofsLength, flagsRequired = d.flags >= 0, noreflRequired = d.norefl >= 0, allowBytes = List.contains(d.ids, 8), allowNondep = List.contains(d.ids, 9)), d.main, chunkBytes(), d)
+    note = match src
+        Src.Binders -> true
+        _ -> false
+    refill(Rd(src = src, b = Bytes.fromList([]), base = 0, stop = d.main + d.mainLength, n = 0), Tables.update(Export.Tables.empty(), noteBinders = note, proofBase = Int.max(d.proofs, 0), proofLength = d.proofsLength, flagsRequired = d.flags >= 0, noreflRequired = d.norefl >= 0, allowBytes = List.contains(d.ids, 8), allowNondep = List.contains(d.ids, 9)), d.main, chunkBytes(), d)
 
 fn padChecked(src: Src, d: Dir, rest: List<Tuple<Int, Int>>, off: Int, i: Int) -> Outcome
     ? "The next PAD section, or the first byte of this one that is not zero."
@@ -687,6 +700,7 @@ fn withProofs(src: Src, t: Tables, d: Dir) -> Outcome
             Result.Err(e) -> Outcome.Declined("cannot read {nameOf(src)}: {e}")
             Result.Ok(pb) -> Outcome.Read(packedAll(Export.Tables.finish(t), s, Blocks.InMemory(pb)))
         Src.Part(path, _) -> Outcome.Read(packedAll(Export.Tables.finish(t), s, Blocks.InFile(path)))
+        Src.Binders(path, _) -> Outcome.Read(packedAll(Export.Tables.finish(t), s, Blocks.InFile(path)))
 
 type Blocks
     InMemory(Bytes)
@@ -2477,7 +2491,9 @@ fn partGo(r: Rd, i: Pos, d: Dir, t: Tables, at: Pos) -> Outcome
     ? "On to the next record, or done after the last declaration asked for."
     ! [Disk.readBytesAt]
     match t.declCount >= d.upTo
-        true -> partEnded(r.src, t, d)
+        true -> match t.noteBinders
+            true -> Outcome.Read(Export.Tables.finish(t))
+            false -> partEnded(r.src, t, d)
         false -> stepped(r, i, d, Done.Next(t, at))
 
 fn markWrong(m: Mark, off: Int, kind: Int, ds: List<Decl>, n: Int) -> String

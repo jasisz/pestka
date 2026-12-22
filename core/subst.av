@@ -277,6 +277,7 @@ fn smallNode(op: Step, e: Expr, offset: Core.Exprs.Depth) -> Expr
         Expr.Pi(_, t, b) -> Core.Exprs.pi(Core.Names.anon(), small(op, t, offset), small(op, b, Core.Exprs.deeper(offset)), Binder.Default)
         Expr.Let(_, nd, t, v, b) -> Core.Exprs.letWith(Core.Names.anon(), small(op, t, offset), small(op, v, offset), small(op, b, Core.Exprs.deeper(offset)), nd)
         Expr.Proj(_, s, i, x) -> Core.Exprs.proj(s, i, small(op, x, offset))
+        Expr.BinderNote(_, s, bi, x) -> Core.Exprs.notedDomain(s, bi, small(op, x, offset))
         _ -> e
 
 verify smallNode
@@ -318,6 +319,7 @@ fn build(op: Step, e: Expr, offset: Core.Exprs.Depth, memo: Map<Core.Exprs.Key, 
         Expr.Pi(_, t, b) -> buildBinder(op, Core.Names.anon(), t, b, Binder.Default, offset, memo, false)
         Expr.Let(_, nd, t, v, b) -> buildLet(nd, op, Core.Names.anon(), t, v, b, offset, memo)
         Expr.Proj(_, s, i, x) -> buildProj(op, s, i, x, offset, memo)
+        Expr.BinderNote(_, s, bi, x) -> noteAfter(go(op, x, offset, memo), s, bi)
         _ -> SR(e = e, memo = memo)
 
 verify build
@@ -360,6 +362,13 @@ fn buildProj(op: Step, s: Name, i: Int, x: Expr, offset: Core.Exprs.Depth, memo:
 
 verify buildProj
     buildProj(stepFor(Op.Lift(1)), Core.Names.anon(), 0, Core.Exprs.bvar(0), Core.Exprs.depthZero(), {}).e => Core.Exprs.proj(Core.Names.anon(), 0, Core.Exprs.bvar(1))
+
+fn noteAfter(r: SR, n: Name, bi: Binder) -> SR
+    ? "Carry the annotation of a constructor binder through substitution of variables or levels."
+    SR(e = Core.Exprs.notedDomain(n, bi, r.e), memo = r.memo)
+
+verify noteAfter
+    noteAfter(SR(e = Core.Exprs.bvar(1), memo = {}), Core.Names.anon(), Binder.Implicit).e => Core.Exprs.notedDomain(Core.Names.anon(), Binder.Implicit, Core.Exprs.bvar(1))
 
 fn bvarStep(op: Step, i: Core.Exprs.Index, offset: Core.Exprs.Depth) -> Expr
     ? "What a bound variable becomes, on the machine words of its index, the depth and the step (LeavesOnMachineWords): bvarCase on them."
@@ -545,6 +554,7 @@ fn applySpec(op: Op, e: Expr, offset: Int) -> Expr
         Expr.Pi(_, t, b) -> Core.Exprs.pi(Core.Names.anon(), applySpec(op, t, offset), applySpec(op, b, offset + 1), Binder.Default)
         Expr.Let(_, nd, t, v, b) -> Core.Exprs.letWith(Core.Names.anon(), applySpec(op, t, offset), applySpec(op, v, offset), applySpec(op, b, offset + 1), nd)
         Expr.Proj(_, sn, i, x) -> Core.Exprs.proj(sn, i, applySpec(op, x, offset))
+        Expr.BinderNote(_, sn, bi, x) -> Core.Exprs.notedDomain(sn, bi, applySpec(op, x, offset))
         _ -> e
 
 verify applySpec
@@ -699,6 +709,7 @@ fn lsmall(e: Expr, ps: List<Name>, us: List<Level>) -> Expr
             Expr.Pi(_, t, b) -> Core.Exprs.pi(Core.Names.anon(), lsmall(t, ps, us), lsmall(b, ps, us), Binder.Default)
             Expr.Let(_, nd, t, v, b) -> Core.Exprs.letWith(Core.Names.anon(), lsmall(t, ps, us), lsmall(v, ps, us), lsmall(b, ps, us), nd)
             Expr.Proj(_, s, i, x) -> Core.Exprs.proj(s, i, lsmall(x, ps, us))
+            Expr.BinderNote(_, s, bi, x) -> Core.Exprs.notedDomain(s, bi, lsmall(x, ps, us))
             _ -> e
 
 verify lsmall
@@ -721,6 +732,7 @@ fn levelNode(e: Expr, ps: List<Name>, us: List<Level>, memo: Map<Core.Exprs.Key,
         Expr.Pi(_, t, b) -> lbinder(lgo(t, ps, us, memo), Core.Names.anon(), b, Binder.Default, ps, us, false)
         Expr.Let(_, nd, t, v, b) -> llet(nd, lgo(t, ps, us, memo), Core.Names.anon(), v, b, ps, us)
         Expr.Proj(_, s, i, x) -> lproj(lgo(x, ps, us, memo), s, i)
+        Expr.BinderNote(_, s, bi, x) -> noteAfter(lgo(x, ps, us, memo), s, bi)
         _ -> SR(e = e, memo = memo)
 
 verify levelNode
@@ -860,6 +872,7 @@ fn looseChildren(e: Expr, i: Int, rest: List<Tuple<Expr, Int>>) -> List<Tuple<Ex
         Expr.Pi(_, t, b) -> List.prepend((t, i), List.prepend((b, i + 1), rest))
         Expr.Let(_, _, t, v, b) -> List.prepend((t, i), List.prepend((v, i), List.prepend((b, i + 1), rest)))
         Expr.Proj(_, _, _, x) -> List.prepend((x, i), rest)
+        Expr.BinderNote(_, _, _, x) -> List.prepend((x, i), rest)
         _ -> rest
 
 verify looseChildren
@@ -886,6 +899,7 @@ fn looseNode(e: Expr, i: Int, above: Bool) -> Bool
         Expr.Pi(_, t, b) -> Bool.or(looseAt(t, i, above), looseAt(b, i + 1, above))
         Expr.Let(_, _, t, v, b) -> Bool.or(looseAt(t, i, above), Bool.or(looseAt(v, i, above), looseAt(b, i + 1, above)))
         Expr.Proj(_, _, _, x) -> looseAt(x, i, above)
+        Expr.BinderNote(_, _, _, x) -> looseAt(x, i, above)
         _ -> false
 
 verify looseNode

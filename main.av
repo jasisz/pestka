@@ -8,7 +8,7 @@ module Main
         "checked instead: checked: <names> (subset; ...), 0; rejected and"
         "declined as before; index invalid: <why>, 2, which is no verdict on"
         "the file."
-    depends [Core.Names, Core.Decls, Check.State, Check.Decl, Check.NatOps, Check.Queue, Runs, Wait, Kompot, Export.Stream, Export.Tables, Export.Susz, Export.Pack]
+    depends [Core.Names, Core.Exprs, Core.Decls, Check.State, Check.Decl, Check.NatOps, Check.Queue, Runs, Wait, Kompot, Export.Stream, Export.Tables, Export.Susz, Export.Pack]
     effects [Args.get, Console.error, Console.print, Disk.readBytesAt, Disk.size, Disk.writeBytes, Disk.appendBytes, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.begin, Kompot.end]
 
 record Verdict
@@ -30,19 +30,68 @@ fn ran(args: List<String>) -> Held
     ! [Console.error, Console.print, Disk.appendBytes, Disk.readBytesAt, Disk.size, Disk.writeBytes, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.begin, Kompot.end]
     match args
         ["pack", ..rest] -> statusOnly(packArgs(rest))
-        ["--nat-ops", ..rest] -> natOps(input(rest))
+        ["--nat-ops", ..rest] -> natOps(firstArg(rest), input(rest))
         _ -> match Bool.or(List.contains(args, "--help"), List.contains(args, "-h"))
             true -> statusOnly(help())
             false -> checked(args)
 
-fn natOps(o: Outcome) -> Held
+fn natOps(path: String, o: Outcome) -> Held
     ? "Diagnostic only. Report which definitions passed, without a verdict on the export."
-    ! [Console.error, Console.print, Disk.readBytesAt, Time.unixMs]
+    ! [Console.error, Console.print, Disk.readBytesAt, Disk.size, Time.unixMs]
     match o
-        Outcome.Read(p) -> Held(verdict = Verdict(code = printed(Check.Decl.natReport(p.decls), 0), held = Option.None), input = Option.Some(o))
+        Outcome.Read(p) -> Held(verdict = Verdict(code = printed(Check.NatOps.summary(admitted(path, p.decls, List.take(p.decls, Check.Decl.natPrefix(p.decls, 0, 0))).run.env), 0), held = Option.None), input = Option.Some(o))
         Outcome.Rejected(why) -> statusOnly(rejected(why))
         Outcome.Declined(why) -> statusOnly(declined(why))
         Outcome.IndexInvalid(why) -> statusOnly(declined(why))
+
+fn admitted(path: String, all: List<Decl>, ds: List<Decl>) -> Check.Decl.Admitted
+    ? "Build the prefix once. Only an ambiguous nested occurrence needs the file again, from the pinned path in Kompot mode."
+    ! [Console.error, Disk.readBytesAt, Disk.size, Time.unixMs]
+    a = Check.Decl.admitAll(Option.None, Check.Decl.initialRun(all), ds)
+    match a.failure
+        Option.Some(Fail.NeedBinders) -> resumedBlock(a, ds, binderSource(path, List.len(ds)))
+        _ -> a
+
+verify admitted
+    admitted("", [], []).at => 0
+
+fn binderSource(path: String, count: Int) -> Outcome
+    ? "Read constructor syntax from MAIN, or from the original lines of an ndjson export."
+    ! [Disk.readBytesAt, Disk.size]
+    match Export.Susz.isSusz(path)
+        true -> Export.Susz.readBinders(path, count)
+        false -> Export.Stream.readBinders(path)
+
+fn resumedBlock(a: Check.Decl.Admitted, ds: List<Decl>, source: Outcome) -> Check.Decl.Admitted
+    ? "Retry from the same declaration with only the constructor types kept from the second reading. The workers receive no notes."
+    ! [Console.error, Disk.readBytesAt, Time.unixMs]
+    match source
+        Outcome.Read(p) -> Check.Decl.admitAll(Option.Some(constructorTypes(p.decls, {})), a.run, List.drop(ds, a.at))
+        Outcome.Rejected(m) -> Check.Decl.Admitted.update(a, failure = Option.Some(Fail.Decline("cannot reread binders: {m}")))
+        Outcome.Declined(m) -> Check.Decl.Admitted.update(a, failure = Option.Some(Fail.Decline("cannot reread binders: {m}")))
+        Outcome.IndexInvalid(m) -> Check.Decl.Admitted.update(a, failure = Option.Some(Fail.Decline("cannot reread binders: {m}")))
+
+verify resumedBlock
+    resumedBlock(Check.Decl.admit([]), [], Outcome.Declined("error")).failure => Option.Some(Fail.Decline("cannot reread binders: error"))
+
+fn constructorTypes(ds: List<Decl>, acc: Map<Name, Expr>) -> Map<Name, Expr>
+    ? "The input constructors of this block and of any earlier container it can copy."
+    match ds
+        [] -> acc
+        [Decl.Induct(_, cs, _), ..rest] -> constructorTypes(rest, keptCtors(cs, acc))
+        [_, ..rest] -> constructorTypes(rest, acc)
+
+verify constructorTypes
+    constructorTypes([Decl.Induct([], [], [])], {}) => {}
+
+fn keptCtors(cs: List<Ctor>, acc: Map<Name, Expr>) -> Map<Name, Expr>
+    ? "Constructor names are unique in the checked input."
+    match cs
+        [] -> acc
+        [c, ..rest] -> keptCtors(rest, Map.set(acc, c.head.name, c.head.ty))
+
+verify keptCtors
+    keptCtors([], {}) => {}
 
 fn help() -> Int
     ? "pestka --help: the usage and one line for each option; status 0."
@@ -130,7 +179,7 @@ fn checkedWhole(args: List<String>) -> Held
     ! [Console.error, Console.print, Disk.appendBytes, Disk.readBytesAt, Disk.size, Disk.writeBytes, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
     plain = withoutFlag(args, [])
     o = input(plain)
-    v = report(o, workersIn(plain), memoryIn(args), List.contains(args, "--reorder-always"), List.contains(args, "--show-placed"), List.contains(args, "--progress"), List.contains(args, "--dealt"))
+    v = report(firstArg(plain), o, workersIn(plain), memoryIn(args), List.contains(args, "--reorder-always"), List.contains(args, "--show-placed"), List.contains(args, "--progress"), List.contains(args, "--dealt"))
     Held(verdict = v, input = Option.Some(o))
 
 fn onlyOf(args: List<String>) -> Option<List<String>>
@@ -185,29 +234,29 @@ fn partOf(path: String, names: List<String>, workers: Int, memory: Memory, dealt
         [] -> statusOnly(declined("--only needs at least one name"))
         _ -> match Export.Susz.isSusz(path)
             false -> statusOnly(declined("--only checks part of a Susz file, by its INDEX: pack the export first (pestka pack FILE.ndjson FILE.susz)"))
-            true -> partHeld(Export.Susz.readPart(path, Export.Susz.planOf(names)), names, workers, memory, dealt, say)
+            true -> partHeld(path, Export.Susz.readPart(path, Export.Susz.planOf(names)), names, workers, memory, dealt, say)
 
-fn partHeld(o: Outcome, names: List<String>, workers: Int, memory: Memory, dealt: Bool, say: Bool) -> Held
+fn partHeld(path: String, o: Outcome, names: List<String>, workers: Int, memory: Memory, dealt: Bool, say: Bool) -> Held
     ? "The subset verdict, with the part read, both handed back for main to hold (FactsHeldToExit)."
-    ! [Console.error, Console.print, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
-    Held(verdict = partReport(o, names, workers, memory, dealt, say), input = Option.Some(o))
+    ! [Console.error, Console.print, Disk.readBytesAt, Disk.size, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
+    Held(verdict = partReport(path, o, names, workers, memory, dealt, say), input = Option.Some(o))
 
-fn partReport(o: Outcome, names: List<String>, workers: Int, memory: Memory, dealt: Bool, say: Bool) -> Verdict
+fn partReport(path: String, o: Outcome, names: List<String>, workers: Int, memory: Memory, dealt: Bool, say: Bool) -> Verdict
     ? "Prints the subset verdict: a file rejected or declined while reading is so here too; a bad INDEX ends the check as index invalid, status 2, no verdict on the file (Susz 1 spec, section 2)."
-    ! [Console.error, Console.print, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
+    ! [Console.error, Console.print, Disk.readBytesAt, Disk.size, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
     match o
         Outcome.Rejected(why) -> Verdict(code = rejected(why), held = Option.None)
         Outcome.Declined(why) -> Verdict(code = declined(why), held = Option.None)
         Outcome.IndexInvalid(why) -> Verdict(code = printed("index invalid: {why}", 2), held = Option.None)
-        Outcome.Read(p) -> partSummary(p, names, workers, memory, dealt, say)
+        Outcome.Read(p) -> partSummary(path, p, names, workers, memory, dealt, say)
 
-fn partSummary(p: Parsed, names: List<String>, workers: Int, memory: Memory, dealt: Bool, say: Bool) -> Verdict
+fn partSummary(path: String, p: Parsed, names: List<String>, workers: Int, memory: Memory, dealt: Bool, say: Bool) -> Verdict
     ? "What was read, then the targets checked; a target Pestka skips, unsafe or partial, declines the check."
-    ! [Console.error, Console.print, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
+    ! [Console.error, Console.print, Disk.readBytesAt, Disk.size, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
     Console.print("subset: {List.len(p.targets)} declarations asked for; the first {List.len(p.decls)} declarations of the file read")
     match Check.Decl.skippedAmong(p.decls, p.targets, 0, [])
         [n, .._] -> Verdict(code = declined("{Core.Names.render(n)} is unsafe or partial, which Pestka does not check"), held = Option.None)
-        [] -> partChecked(Check.Queue.checkPart(p.decls, p.targets, workers, memory, dealt, say, p.allPlaced), names, List.len(p.targets))
+        [] -> partChecked(Check.Queue.checkPart(Check.Decl.planPart(admitted(path, p.decls, p.decls), p.decls, p.targets, workers, memory, say), workers, p.allPlaced, dealt), names, List.len(p.targets))
 
 fn partChecked(c: Check.Decl.Part, names: List<String>, n: Int) -> Verdict
     ? "The subset verdict, with what checking found held to the end (FactsHeldToExit)."
@@ -223,6 +272,7 @@ fn partVerdict(r: Result<Run, Fail>, what: String, n: Int, unchecked: Int) -> In
         Result.Err(Fail.Wants(w, _)) -> declined("the proof block at {w.at} was wanted and never read")
         Result.Err(Fail.Deep(_, _)) -> declined("nested too deep")
         Result.Err(Fail.Stopped(_, _)) -> declined("an attempt ran past its stop")
+        Result.Err(Fail.NeedBinders) -> declined("missing binder names for a nested occurrence")
         Result.Ok(run) -> match run.trusted == 0
             false -> declined("{run.trusted} nested inductive blocks are not checked yet")
             true -> printed("checked: {what} ({targetsSaid(n)}subset; {unchecked} earlier declarations admitted unchecked)", 0)
@@ -379,21 +429,22 @@ verify workersOf
     workersOf("0") => 1
     workersOf("x") => 4
 
-fn report(o: Outcome, workers: Int, memory: Memory, always: Bool, show: Bool, say: Bool, dealt: Bool) -> Verdict
+fn report(path: String, o: Outcome, workers: Int, memory: Memory, always: Bool, show: Bool, say: Bool, dealt: Bool) -> Verdict
     ? "Prints the verdict; always, from --reorder-always, a tool for tests, checks out of file order on any file the reader allows it on (CheckedByNamespace)."
-    ! [Console.error, Console.print, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
+    ! [Console.error, Console.print, Disk.readBytesAt, Disk.size, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
     match o
         Outcome.Rejected(why) -> Verdict(code = rejected(why), held = Option.None)
         Outcome.Declined(why) -> Verdict(code = declined(why), held = Option.None)
         Outcome.IndexInvalid(why) -> Verdict(code = declined(why), held = Option.None)
-        Outcome.Read(t) -> summary(t, workers, memory, always, show, say, dealt)
+        Outcome.Read(t) -> summary(path, t, workers, memory, always, show, say, dealt)
 
-fn summary(p: Parsed, workers: Int, memory: Memory, always: Bool, show: Bool, say: Bool, dealt: Bool) -> Verdict
+fn summary(path: String, p: Parsed, workers: Int, memory: Memory, always: Bool, show: Bool, say: Bool, dealt: Bool) -> Verdict
     ? "Counts of what the file defines, then the checking verdict, with what checking found. show, from --show-placed, a tool for tests, also prints whether the reader found every declaration naming only constants placed before it (NamesPlacedWhereRead), which decides whether checking may leave file order."
-    ! [Console.error, Console.print, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
+    ! [Console.error, Console.print, Disk.readBytesAt, Disk.size, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
     Console.print("constants {p.constants}, declarations {List.len(p.decls)}, names {p.names}, levels {p.levels}, expressions {p.exprs}")
     shown(show, p.allPlaced)
-    c = Check.Queue.checkHeld(p.decls, workers, memory, p.allPlaced, always, say, dealt)
+    plan = Check.Decl.planned(admitted(path, p.decls, p.decls), p.decls, workers, memory, p.allPlaced, always, say)
+    c = Check.Queue.checkHeld(plan, workers, p.allPlaced, dealt)
     Verdict(code = verdict(c.run), held = Option.Some(c))
 
 fn shown(show: Bool, placed: Bool) -> Unit
@@ -412,6 +463,7 @@ fn verdict(r: Result<Run, Fail>) -> Int
         Result.Err(Fail.Wants(w, _)) -> declined("the proof block at {w.at} was wanted and never read")
         Result.Err(Fail.Deep(_, _)) -> declined("nested too deep")
         Result.Err(Fail.Stopped(_, _)) -> declined("an attempt ran past its stop")
+        Result.Err(Fail.NeedBinders) -> declined("missing binder names for a nested occurrence")
         Result.Ok(run) -> counted(run)
 
 fn counted(run: Run) -> Int
@@ -590,17 +642,17 @@ verify firstArg
 
 fn kompotRead(o: Outcome, path: String, workers: Int, memory: Memory, always: Bool, say: Bool, k: Kom) -> Held
     ? "The file read, then brewed or drunk; a file that is not read is reported as a plain run reports it."
-    ! [Console.error, Console.print, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.end]
+    ! [Console.error, Console.print, Disk.readBytesAt, Disk.size, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.end]
     match o
         Outcome.Read(t) -> Held(verdict = kompotSummary(t, path, workers, memory, always, say, k), input = Option.Some(o))
-        _ -> Held(verdict = report(o, workers, memory, always, false, say, false), input = Option.Some(o))
+        _ -> Held(verdict = report(path, o, workers, memory, always, false, say, false), input = Option.Some(o))
 
 fn kompotSummary(p: Parsed, path: String, workers: Int, memory: Memory, always: Bool, say: Bool, k: Kom) -> Verdict
     ? "Counts of what the file defines, then the check with Kompot."
-    ! [Console.error, Console.print, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.end]
+    ! [Console.error, Console.print, Disk.readBytesAt, Disk.size, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.end]
     Console.print("constants {p.constants}, declarations {List.len(p.decls)}, names {p.names}, levels {p.levels}, expressions {p.exprs}")
     t = constTable(p.decls, 0, 0, {}, [], [], [])
-    plan = Check.Decl.planned(p.decls, workers, memory, p.allPlaced, always, say)
+    plan = Check.Decl.planned(admitted(path, p.decls, p.decls), p.decls, workers, memory, p.allPlaced, always, say)
     settings = producerSettings(memory, plan.admitted.run.env)
     match k.drink == ""
         true -> brewed(p, path, workers, settings, plan, k, t)

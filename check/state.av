@@ -22,6 +22,7 @@ type Fail
     Wants(Core.Lazy.Spot, St)
     Deep(Job, St)
     Stopped(Int, St)
+    NeedBinders
 
 type Const
     CAxiom(Head, Bool)

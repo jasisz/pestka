@@ -65,6 +65,9 @@
 # hunt_groundNatAdd* (Nat.add at a level, also run with --ground, which
 # must unfold it), hunt_prefix* (a literal before a constant it stands for:
 # rejected on any number of workers, see below).
+# {good,bad}_nested_* and {good,bad}_ind_proof_let come from Gruszka
+# scripts/nested_vectors.py. Compare names and binder info when grouping,
+# ignore both on replay, and keep nondep even inside a theorem proof.
 # shared_type_{let,nested} are Lean 4.38.0-rc1 exports of the Arena tests
 # perf/shared-type.lean, roots sharedLet and SharedNested. Their sixty
 # shared conjunctions have 2^60 leaves when read as a tree.

@@ -37,12 +37,12 @@ decision RunsQueued
     impacts = [checkHeld, checkPart, queued, launched, came]
 
 
-fn checkHeld(decls: List<Decl>, workers: Int, memory: Memory, placed: Bool, always: Bool, say: Bool, dealt: Bool) -> Check.Decl.Checking
+fn checkHeld(p: Check.Decl.Plan, workers: Int, placed: Bool, dealt: Bool) -> Check.Decl.Checking
     ? "Check.Decl.checkHeld with the runs taken from a queue when more than one worker checks and --dealt is not given (RunsQueued)."
     ! [Console.error, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
     match Bool.or(workers <= 1, dealt)
-        true -> Check.Decl.checkHeld(decls, workers, memory, placed, always, say)
-        false -> queuedPlan(Check.Decl.planned(decls, workers, memory, placed, always, say), workers, placed)
+        true -> Check.Decl.dealtCheck(p, workers)
+        false -> queuedPlan(p, workers, placed)
 
 fn checkKompot(p: Check.Decl.Plan, workers: Int, placed: Bool, mode: Int, skip: Map<Int, Bool>, traps: Map<Int, List<Tuple<Name, Int>>>, ids: Map<Name, Int>) -> Check.Decl.Checking
     ? "A check with Kompot on, always from the queue, on one worker too (DeclarationsAlone in Check.Decl): mode 1 --brew, 2 --drink; the declarations at the positions skip holds, carried, are not checked, and those traps holds are checked with their trap (KompotInTheEnvironment in Check.State); with --brew ids numbers the constants for the traces (TracesPackedWhenAccepted). The building's failure, if any, is held first beside the workers' answers, so that main can name the declaration that failed."
@@ -56,12 +56,12 @@ fn queuedPlan(p: Check.Decl.Plan, w: Int, placed: Bool) -> Check.Decl.Checking
     ! [Console.error, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
     Check.Decl.checkingOf(p, queued(p.admitted.run.env, p.runs, w, placed, p.lits))
 
-fn checkPart(decls: List<Decl>, targets: List<Int>, workers: Int, memory: Memory, dealt: Bool, say: Bool, placed: Bool) -> Check.Decl.Part
+fn checkPart(p: Check.Decl.Plan, workers: Int, placed: Bool, dealt: Bool) -> Check.Decl.Part
     ? "Check.Decl.checkPart with the runs taken from a queue when more than one worker checks and --dealt is not given (RunsQueued)."
     ! [Console.error, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
     match Bool.or(workers <= 1, dealt)
-        true -> Check.Decl.checkPart(decls, targets, workers, memory, say)
-        false -> queuedPart(Check.Decl.planPart(decls, targets, workers, memory, say), workers, placed)
+        true -> Check.Decl.dealtSubset(p, workers)
+        false -> queuedPart(p, workers, placed)
 
 fn queuedPart(p: Check.Decl.Plan, w: Int, placed: Bool) -> Check.Decl.Part
     ? "A planned subset check on w workers taken from the queue."

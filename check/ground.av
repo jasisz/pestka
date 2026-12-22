@@ -289,6 +289,7 @@ fn evalIn(st: St, m: GM, e: Expr, env: Int, ls: LSub) -> MC
         Expr.Sort(_, _) -> typeVal(m, e, env, ls)
         Expr.Pi(_, _, _) -> typeVal(m, e, env, ls)
         Expr.FVar(_, _) -> stop(m, "free variable")
+        Expr.BinderNote -> stop(m, "unexpected binder annotation")
 
 verify evalIn
     evalIn(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), fresh(), Core.Exprs.fvar(0), -1, noSub()).c => Ctl.Stop("free variable")

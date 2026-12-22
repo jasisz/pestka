@@ -7,7 +7,7 @@ module Exprs
         "a tree, capped, so that traversals know when memoizing pays), packed"
         "into one word below 2^62 so that every node stays small, computed once"
         "by the constructors here and never by callers."
-    exposes [Expr, Binder, Meta, bvar, fvar, sort, cnst, app, lam, pi, letE, letWith, natLit, strLit, bytesLit, proj, metaOf, wordOf, hashIn, sizeIn, flagsOf, hashOf, pairHash, appHash, appHash3, key, keyAt, hashKey, keyValue, looseRange, within, withinDepth, depthOf, depthZero, deeper, depthValue, indexValue, indexBelow, indexWithin, indexPast, indexBack, bvarAt, bvarUp, bvarDown, bvarAbstracted, keyAtDepth, isClosed, isSmall, hasFVar, hasParam, treeSize, varsOf, varsOfId]
+    exposes [Expr, Binder, Meta, bvar, fvar, sort, cnst, app, lam, pi, letE, letWith, natLit, strLit, bytesLit, proj, notedDomain, metaOf, wordOf, hashIn, sizeIn, flagsOf, hashOf, pairHash, appHash, appHash3, key, keyAt, hashKey, keyValue, looseRange, within, withinDepth, depthOf, depthZero, deeper, depthValue, indexValue, indexBelow, indexWithin, indexPast, indexBack, bvarAt, bvarUp, bvarDown, bvarAbstracted, keyAtDepth, isClosed, isSmall, hasFVar, hasParam, treeSize, varsOf, varsOfId]
     exposes opaque [Word, Tag, Index, Key, Depth]
     depends [Bytes, Core.Hash, Core.Names, Core.Levels]
     effects []
@@ -321,6 +321,7 @@ type Expr
     StrLit(String)
     BytesLit(Word, Bytes)
     Proj(Word, Name, Int, Expr)
+    BinderNote(Word, Name, Binder, Expr)
 
 fn fromInt(n: Int) -> Result<Word, String>
     ? "The packed metadata as a word: below 2^62, as pack keeps it (law fitsSixtyTwoBits), so compiled Aver holds it as a machine word (WordsAsMachineWords). The bound is spelled as at most 2^62 - 1, an Int held in place."
@@ -793,6 +794,30 @@ fn proj(s: Name, i: Int, e: Expr) -> Expr
 verify proj
     looseRange(proj(Core.Names.anon(), 0, bvar(1))) => 2
 
+decision BinderNotesOnDemand
+    date = "2026-12-22"
+    reason =
+        "Replay compares terms without binder names or annotations. The"
+        "kernel's choice of auxiliary types also compares those two fields."
+        "Only a second reading for that choice wraps the domain of each"
+        "binder in a note. Substitution carries the note along with the"
+        "domain. It binds nothing. Removing notes gives exactly the ordinary"
+        "term, including the nondep bit on each let. Neither the ordinary"
+        "reader nor the type checker needs larger binder nodes."
+    chosen = "BinderNotesOnDemand"
+    rejected = ["NamesOnEveryBinder", "ReplayEqualityForGrouping"]
+    impacts = [Expr, notedDomain]
+
+fn notedDomain(n: Name, bi: Binder, t: Expr) -> Expr
+    ? "A domain in the second reading of constructor syntax, before type checking."
+    w = wordOf(t)
+    h = Core.Hash.mix2(12, Core.Names.hashOf(n), hashIn(w))
+    Expr.BinderNote(word((h * 64 + Int.min(sizeIn(w) + 1, 63)) * 33554432 + Bits.and(w.value, 33554431)), n, bi, t)
+
+verify notedDomain
+    looseRange(notedDomain(Core.Names.anon(), Binder.Implicit, bvar(2))) => 3
+    notedDomain(Core.Names.anon(), Binder.Default, bvar(0)) == notedDomain(Core.Names.anon(), Binder.Implicit, bvar(0)) => false
+
 fn metaOf(e: Expr) -> Meta
     ? "Metadata of any node; leaves compute theirs on the spot."
     match e
@@ -807,6 +832,7 @@ fn metaOf(e: Expr) -> Meta
         Expr.NatLit(m, _) -> metaIn(m)
         Expr.BytesLit(m, _) -> metaIn(m)
         Expr.StrLit(s) -> Meta(hash = Core.Hash.mix(9, Core.Hash.ofText(s)), range = 0, vars = 0, params = false, size = 1)
+        Expr.BinderNote(m, _, _, _) -> metaIn(m)
         Expr.Proj(m, _, _, _) -> metaIn(m)
 
 verify metaOf
@@ -862,6 +888,7 @@ fn leafWordOf(e: Expr) -> Word
         Expr.NatLit(m, _) -> m
         Expr.BytesLit(m, _) -> m
         Expr.StrLit(s) -> leafWord(Core.Hash.mix(9, Core.Hash.ofText(s)), 0, 0, 0)
+        Expr.BinderNote(m, _, _, _) -> m
         Expr.Proj(m, _, _, _) -> m
 
 verify leafWordOf
@@ -1035,6 +1062,7 @@ fn packedOf(e: Expr) -> Option<Word>
         Expr.Lam(m, _, _) -> Option.Some(m)
         Expr.Pi(m, _, _) -> Option.Some(m)
         Expr.Let(m, _, _, _, _) -> Option.Some(m)
+        Expr.BinderNote(m, _, _, _) -> Option.Some(m)
         Expr.Proj(m, _, _, _) -> Option.Some(m)
         Expr.NatLit(m, _) -> Option.Some(m)
         Expr.BytesLit(m, _) -> Option.Some(m)

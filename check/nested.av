@@ -13,6 +13,7 @@ module Nested
     effects []
 
 record NS
+    syntax: Option<Map<Name, Expr>>
     st: St
     env: Env
     params: List<Expr>
@@ -23,6 +24,8 @@ record NS
     next: Int
 
 type Rewrite
+    CheckBinders
+    Erase
     Replace
     Restore(Map<Name, Const>, List<Tuple<Name, Name>>)
 
@@ -153,13 +156,88 @@ fn replaceParams(e: Expr, from: List<Expr>, to: List<Expr>) -> Expr
 verify replaceParams
     replaceParams(Core.Exprs.fvar(3), [Core.Exprs.fvar(3)], [Core.Exprs.fvar(7)]) => Core.Exprs.fvar(7)
 
-fn eliminate(env: Env, blk: Blk) -> Result<NS, Fail>
+fn eliminate(syntax: Option<Map<Name, Expr>>, env: Env, blk: Blk) -> Result<NS, Fail>
     ? "Replaces nested occurrences until none is left; the result's types are the enlarged block."
     p = getParams(Check.State.fresh(env, blk.lparams, Safety.Safe), firstType(blk.types), blk.nparams, [])?
-    queue(NS(st = p.st, env = env, params = p.xs, nparams = blk.nparams, lvls = blk.levels, aux = [], types = blk.types, next = 1), 0)
+    ns = NS(syntax = syntax, st = p.st, env = env, params = p.xs, nparams = blk.nparams, lvls = blk.levels, aux = [], types = blk.types, next = 1)
+    match syntax
+        Option.None -> queue(ns, 0)
+        Option.Some -> namedBlock(ns, queue(NS.update(ns, types = namedTypes(ns, blk.types, [])?), 0)?)
 
 verify eliminate
-    eliminate(Check.State.envEmpty(), Check.Blk.start([], 0, [], 0)) == Result.Err(Fail.Reject("x")) => false
+    eliminate(Option.None, Check.State.envEmpty(), Check.Blk.start([], 0, [], 0)) == Result.Err(Fail.Reject("x")) => false
+
+decision ExactNestedParameters
+    date = "2026-12-22"
+    reason =
+        "Two occurrences share a group only if their parameters are"
+        "syntactically identical, including names and binder info. Try"
+        "ordinary replay equality first. Only a match containing a binder"
+        "asks for the constructor syntax again. A subtree which introduced"
+        "a group must not hide that second occurrence behind a cache hit."
+        "Once the names are available they distinguish the keys of every"
+        "substitution and rewrite. Strip the notes before checking types or"
+        "comparing exported recursors. A let's nondep flag matters in both"
+        "comparisons, including lets read from a deferred proof."
+    chosen = "ExactNestedParameters"
+    rejected = ["GroupByReplay", "NamesInEveryTerm"]
+    impacts = [eliminate, namedBlock, namedCtor, nestedFound, remember]
+
+fn namedTypes(ns: NS, ts: List<TypeIn>, acc: List<TypeIn>) -> Result<List<TypeIn>, Fail>
+    ? "Attach the syntax to the input constructors only. Copies get it from the original constructor before substitution."
+    match ts
+        [] -> Result.Ok(List.reverse(acc))
+        [t, ..rest] -> namedTypes(ns, rest, List.prepend(TypeIn.update(t, ctors = namedCtors(ns, t.ctors, [])?), acc))
+
+verify namedTypes
+    namedTypes(emptyNS(), [], []) => Result.Ok([])
+
+fn namedCtors(ns: NS, cs: List<CtorIn>, acc: List<CtorIn>) -> Result<List<CtorIn>, Fail>
+    ? "Constructor domains with their notes."
+    match cs
+        [] -> Result.Ok(List.reverse(acc))
+        [c, ..rest] -> namedCtors(ns, rest, List.prepend(CtorIn.update(c, ty = namedCtor(ns, c.name, c.ty)?), acc))
+
+verify namedCtors
+    namedCtors(emptyNS(), [], []) => Result.Ok([])
+
+fn namedCtor(ns: NS, n: Name, ty: Expr) -> Result<Expr, Fail>
+    ? "Use the second reading only for the same constructor type. A missing note table entry cannot mean anonymous."
+    match ns.syntax
+        Option.None -> Result.Ok(ty)
+        Option.Some(m) -> match Map.get(m, n)
+            Option.None -> Result.Err(reject("missing constructor '{Core.Names.render(n)}' on second reading"))
+            Option.Some(t) -> match erased(ns, t)? == ty
+                true -> Result.Ok(t)
+                false -> Result.Err(reject("constructor '{Core.Names.render(n)}' changed on second reading"))
+
+verify namedCtor
+    namedCtor(NS.update(emptyNS(), syntax = Option.Some({})), Core.Names.anon(), Core.Exprs.bvar(0)) => Result.Err(Fail.Reject("missing constructor '[anonymous]' on second reading"))
+
+fn namedBlock(start: NS, r: NS) -> Result<NS, Fail>
+    ? "The rewritten constructors are already closed and plain. Only the block parameters remain open in the auxiliary applications."
+    Result.Ok(NS.update(r, syntax = Option.None, st = start.st, aux = plainAux(r, r.aux, [])?))
+
+verify namedBlock
+    namedBlock(emptyNS(), emptyNS()) => Result.Ok(emptyNS())
+
+fn plainAux(ns: NS, xs: List<Tuple<Expr, Name>>, acc: List<Tuple<Expr, Name>>) -> Result<List<Tuple<Expr, Name>>, Fail>
+    ? "Drop annotations from the keys once the auxiliary groups are fixed."
+    match xs
+        [] -> Result.Ok(List.reverse(acc))
+        [(e, n), ..rest] -> plainAux(ns, rest, List.prepend((erased(ns, e)?, n), acc))
+
+verify plainAux
+    plainAux(emptyNS(), [], []) => Result.Ok([])
+
+fn erased(ns: NS, e: Expr) -> Result<Expr, Fail>
+    ? "The ordinary expression for typing and replay. No work on the ordinary path."
+    match ns.syntax
+        Option.None -> Result.Ok(e)
+        Option.Some -> Result.Ok(rewrite(Rewrite.Erase, ns, [], e, Core.Cache.empty())?.e)
+
+verify erased
+    erased(NS.update(emptyNS(), syntax = Option.Some({})), Core.Exprs.notedDomain(Core.Names.anon(), Binder.Implicit, Core.Exprs.bvar(0))) => Result.Ok(Core.Exprs.bvar(0))
 
 fn paramsAreBinders(env: Env, blk: Blk) -> Result<Unit, Fail>
     ? "The first type's parameters are binders as written, not after reduction: the reference kernel opens them this way for every block, nested or not, before it looks for nested occurrences."
@@ -213,7 +291,7 @@ verify ctorsDone
 fn ctorRewritten(p: PS, ns: NS, c: CtorIn, rest: List<CtorIn>, acc: List<CtorIn>) -> Result<NC, Fail>
     ? "Replaces the nested occurrences in the constructor's fields and result."
     r = rewrite(Rewrite.Replace, NS.update(ns, st = p.st), p.xs, p.body, Core.Cache.empty())?
-    ctorsDone(r.ns, rest, List.prepend(CtorIn(name = c.name, ty = Check.Telescope.piBinding(r.ns.st, p.xs, r.e)), acc))
+    ctorsDone(r.ns, rest, List.prepend(CtorIn(name = c.name, ty = erased(r.ns, Check.Telescope.piBinding(r.ns.st, p.xs, r.e))?), acc))
 
 verify ctorRewritten
     ctorRewritten(PS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), xs = [], body = Core.Exprs.fvar(0)), emptyNS(), CtorIn(name = Core.Names.anon(), ty = Core.Exprs.bvar(0)), [], []) == Result.Err(Fail.Reject("x")) => false
@@ -234,7 +312,7 @@ decision SharedNestedTypes
 
 fn emptyNS() -> NS
     ? "An empty block for examples."
-    NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1)
+    NS(syntax = Option.None, st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1)
 
 verify emptyNS
     emptyNS().next => 1
@@ -245,17 +323,19 @@ fn rewrite(mode: Rewrite, ns: NS, as: List<Expr>, e: Expr, memo: Map<Core.Exprs.
         true -> rewriteNode(mode, ns, as, e, memo)
         false -> match Check.State.cacheGet(memo, e)
             Option.Some(x) -> Result.Ok(NE(ns = ns, e = x, memo = memo))
-            Option.None -> remember(rewriteNode(mode, ns, as, e, memo)?, e)
+            Option.None -> remember(ns.next, rewriteNode(mode, ns, as, e, memo)?, e)
 
 verify rewrite
     rewrite(Rewrite.Replace, emptyNS(), [], Core.Exprs.fvar(1), {}) => Result.Ok(NE(ns = emptyNS(), e = Core.Exprs.fvar(1), memo = {}))
 
-fn remember(r: NE, e: Expr) -> Result<NE, Fail>
-    ? "Remember the result under the original term. The cache checks the entire term on a hash hit."
-    Result.Ok(NE.update(r, memo = Check.State.cachePut(r.memo, e, r.e)))
+fn remember(before: Int, r: NE, e: Expr) -> Result<NE, Fail>
+    ? "Before names are read the first reuse must reach nestedFound. A second visit either asks for names or can now be cached."
+    match Bool.and(before != r.ns.next, r.ns.syntax == Option.None)
+        true -> Result.Ok(r)
+        false -> Result.Ok(NE.update(r, memo = Check.State.cachePut(r.memo, e, r.e)))
 
 verify remember
-    remember(NE(ns = emptyNS(), e = Core.Exprs.fvar(1), memo = {}), Core.Exprs.fvar(0)) == Result.Err(Fail.Reject("x")) => false
+    remember(1, NE(ns = emptyNS(), e = Core.Exprs.fvar(1), memo = {}), Core.Exprs.fvar(0)) == Result.Err(Fail.Reject("x")) => false
 
 fn rewriteNode(mode: Rewrite, ns: NS, as: List<Expr>, e: Expr, memo: Map<Core.Exprs.Key, Bucket>) -> Result<NE, Fail>
     ? "A matched occurrence is replaced whole. Otherwise visit its children in order."
@@ -270,6 +350,12 @@ verify rewriteNode
 fn atHead(mode: Rewrite, ns: NS, as: List<Expr>, e: Expr) -> Result<NO, Fail>
     ? "Introducing a group can change the block. Restoring one only reads it."
     match mode
+        Rewrite.CheckBinders -> match e
+            Expr.Pi -> Result.Err(Fail.NeedBinders)
+            Expr.Lam -> Result.Err(Fail.NeedBinders)
+            Expr.Let -> Result.Err(Fail.NeedBinders)
+            _ -> Result.Ok(NO(ns = ns, o = Option.None))
+        Rewrite.Erase -> Result.Ok(NO(ns = ns, o = Option.None))
         Rewrite.Replace -> replaceIfNested(ns, as, e)
         Rewrite.Restore(auxEnv, recMap) -> Result.Ok(NO(ns = ns, o = restoreHead(auxEnv, ns, recMap, as, e)?))
 
@@ -283,6 +369,7 @@ fn rewriteKids(mode: Rewrite, ns: NS, as: List<Expr>, e: Expr, memo: Map<Core.Ex
         Expr.Lam(_, t, b) -> kids2(mode, rewrite(mode, ns, as, t, memo)?, as, b, e)
         Expr.Pi(_, t, b) -> kids2(mode, rewrite(mode, ns, as, t, memo)?, as, b, e)
         Expr.Let(_, nd, t, v, b) -> kidsLet(mode, rewrite(mode, ns, as, t, memo)?, as, v, b, nd)
+        Expr.BinderNote(_, n, bi, x) -> rewrittenNote(mode, rewrite(mode, ns, as, x, memo)?, n, bi)
         Expr.Proj(_, s, i, x) -> kidsProj(rewrite(mode, ns, as, x, memo)?, s, i)
         _ -> Result.Ok(NE(ns = ns, e = e, memo = memo))
 
@@ -309,6 +396,15 @@ fn kidsLet(mode: Rewrite, t: NE, as: List<Expr>, v: Expr, b: Expr, nd: Bool) -> 
 verify kidsLet
     kidsLet(Rewrite.Replace, NE(ns = emptyNS(), e = Core.Exprs.fvar(0), memo = {}), [], Core.Exprs.fvar(1), Core.Exprs.bvar(0), true) => Result.Ok(NE(ns = emptyNS(), e = Core.Exprs.letWith(Core.Names.anon(), Core.Exprs.fvar(0), Core.Exprs.fvar(1), Core.Exprs.bvar(0), true), memo = {}))
 
+fn rewrittenNote(mode: Rewrite, r: NE, n: Name, bi: Binder) -> Result<NE, Fail>
+    ? "Keep the note while looking for nested occurrences, then remove it for replay."
+    match mode
+        Rewrite.Erase -> Result.Ok(r)
+        _ -> Result.Ok(NE.update(r, e = Core.Exprs.notedDomain(n, bi, r.e)))
+
+verify rewrittenNote
+    rewrittenNote(Rewrite.Erase, NE(ns = emptyNS(), e = Core.Exprs.bvar(0), memo = {}), Core.Names.anon(), Binder.Default) => Result.Ok(NE(ns = emptyNS(), e = Core.Exprs.bvar(0), memo = {}))
+
 fn kidsProj(r: NE, s: Name, i: Int) -> Result<NE, Fail>
     ? "The projected structure."
     Result.Ok(NE.update(r, e = Core.Exprs.proj(s, i, r.e)))
@@ -331,12 +427,25 @@ fn nestedFound(ns: NS, as: List<Expr>, e: Expr, iv: IndType) -> Result<NO, Fail>
     ? "Reuses the auxiliary type of an equal occurrence, or creates the whole group's."
     args = Core.Apps.argsOf(e)
     ias = Core.Apps.mkApps(Core.Apps.fnOf(e), List.take(args, iv.numParams))
-    match lookupAux(ns.aux, replaceParams(ias, as, ns.params))
-        Option.Some(aux) -> Result.Ok(NO(ns = ns, o = Option.Some(auxApp(ns, aux, as, List.drop(args, iv.numParams)))))
+    key = replaceParams(ias, as, ns.params)
+    match lookupAux(ns.aux, key)
+        Option.Some(aux) -> reuse(ns, key, auxApp(ns, aux, as, List.drop(args, iv.numParams)))
         Option.None -> createGroup(ns, as, iv, Core.Apps.fnOf(e), args)
 
 verify nestedFound
-    nestedFound(NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [(Core.Exprs.fvar(0), Core.Names.anon())], types = [], next = 1), [], Core.Exprs.app(Core.Exprs.fvar(0), Core.Exprs.fvar(1)), IndType(head = Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), numParams = 0, numIndices = 0, all = [], ctors = [], numNested = 0, isRec = false, isUnsafe = false, isReflexive = Option.Some(false), flags = Option.None)) == Result.Err(Fail.Reject("x")) => false
+    nestedFound(NS(syntax = Option.None, st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [(Core.Exprs.fvar(0), Core.Names.anon())], types = [], next = 1), [], Core.Exprs.app(Core.Exprs.fvar(0), Core.Exprs.fvar(1)), IndType(head = Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), numParams = 0, numIndices = 0, all = [], ctors = [], numNested = 0, isRec = false, isUnsafe = false, isReflexive = Option.Some(false), flags = Option.None)) == Result.Err(Fail.Reject("x")) => false
+
+fn reuse(ns: NS, key: Expr, app: Expr) -> Result<NO, Fail>
+    ? "A match without notes is final only if the common parameters contain no binder."
+    match ns.syntax
+        Option.Some -> Result.Ok(NO(ns = ns, o = Option.Some(app)))
+        Option.None -> match rewrite(Rewrite.CheckBinders, ns, [], key, Core.Cache.empty())
+            Result.Err(e) -> Result.Err(e)
+            Result.Ok -> Result.Ok(NO(ns = ns, o = Option.Some(app)))
+
+verify reuse
+    reuse(emptyNS(), Core.Exprs.pi(Core.Names.anon(), Core.Exprs.fvar(1), Core.Exprs.fvar(1), Binder.Default), Core.Exprs.fvar(0)) => Result.Err(Fail.NeedBinders)
+    reuse(emptyNS(), Core.Exprs.fvar(1), Core.Exprs.fvar(0)) => Result.Ok(NO(ns = emptyNS(), o = Option.Some(Core.Exprs.fvar(0))))
 
 fn auxApp(ns: NS, aux: Name, as: List<Expr>, rest: List<Expr>) -> Expr
     ? "auxI As is."
@@ -407,7 +516,7 @@ fn oneMember(gr: GR, as: List<Expr>, iv: IndType, iName: Option<Name>, fn0: Expr
     jv = memberInd(ns.env, j)?
     jty = Check.Telescope.piBinding(ns.st, as, instPiParams(Core.Subst.instLevelParams(jv.head.ty, jv.head.params, ilvls), iv.numParams, ps)?)
     ctors = auxCtors(ns, as, jv.ctors, j, un.name, ilvls, iv.numParams, ps, [])?
-    ns2 = NS.update(ns, aux = List.concat(ns.aux, [(replaceParams(Core.Apps.mkApps(Core.Exprs.cnst(j, ilvls), ps), as, ns.params), un.name)]), types = List.concat(ns.types, [TypeIn(name = un.name, ty = jty, ctors = ctors, flags = auxFlags(Check.Blk.firstFlags(ns.types), jv.flags))]))
+    ns2 = NS.update(ns, aux = List.concat(ns.aux, [(replaceParams(Core.Apps.mkApps(Core.Exprs.cnst(j, ilvls), ps), as, ns.params), un.name)]), types = List.concat(ns.types, [TypeIn(name = un.name, ty = erased(ns, jty)?, ctors = ctors, flags = auxFlags(Check.Blk.firstFlags(ns.types), jv.flags))]))
     match iName == Option.Some(j)
         true -> Result.Ok(GR(ns = ns2, result = Option.Some(auxApp(ns2, un.name, as, List.drop(args, iv.numParams)))))
         false -> Result.Ok(GR(ns = ns2, result = gr.result))
@@ -479,7 +588,7 @@ fn auxCtors(ns: NS, as: List<Expr>, cs: List<Name>, j: Name, aux: Name, ilvls: L
     ? "Copies of the member's constructors, renamed under the auxiliary type."
     match cs
         [] -> Result.Ok(List.reverse(acc))
-        [c, ..rest] -> auxCtors(ns, as, rest, j, aux, ilvls, np, ps, List.prepend(CtorIn(name = replacePrefix(c, j, aux), ty = Check.Telescope.piBinding(ns.st, as, instPiParams(Core.Subst.instLevelParams(ctorType(ns.env, c), ctorParams(ns.env, c), ilvls), np, ps)?)), acc))
+        [c, ..rest] -> auxCtors(ns, as, rest, j, aux, ilvls, np, ps, List.prepend(CtorIn(name = replacePrefix(c, j, aux), ty = Check.Telescope.piBinding(ns.st, as, instPiParams(Core.Subst.instLevelParams(namedCtor(ns, c, ctorType(ns.env, c))?, ctorParams(ns.env, c), ilvls), np, ps)?)), acc))
 
 verify auxCtors
     auxCtors(emptyNS(), [], [], Core.Names.anon(), Core.Names.anon(), [], 0, [], []) => Result.Ok([])
@@ -740,7 +849,7 @@ fn inAs(ns: NS, as: List<Expr>, nested: Expr) -> Expr
     replaceParams(nested, ns.params, as)
 
 verify inAs
-    inAs(NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [Core.Exprs.fvar(1)], nparams = 1, lvls = [], aux = [], types = [], next = 1), [Core.Exprs.fvar(9)], Core.Exprs.fvar(1)) => Core.Exprs.fvar(9)
+    inAs(NS(syntax = Option.None, st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [Core.Exprs.fvar(1)], nparams = 1, lvls = [], aux = [], types = [], next = 1), [Core.Exprs.fvar(9)], Core.Exprs.fvar(1)) => Core.Exprs.fvar(9)
 
 fn auxTypeApp(ns: NS, as: List<Expr>, nested: Expr, args: List<Expr>) -> Result<Expr, Fail>
     ? "auxI As is becomes I Ds is."
@@ -749,7 +858,7 @@ fn auxTypeApp(ns: NS, as: List<Expr>, nested: Expr, args: List<Expr>) -> Result<
         false -> Result.Ok(Core.Apps.mkApps(inAs(ns, as, nested), List.drop(args, ns.nparams)))
 
 verify auxTypeApp
-    auxTypeApp(NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 1, lvls = [], aux = [], types = [], next = 1), [], Core.Exprs.fvar(0), []) => Result.Err(Fail.Reject("failed to restore nested inductive types, auxiliary type is not applied to all parameters"))
+    auxTypeApp(NS(syntax = Option.None, st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 1, lvls = [], aux = [], types = [], next = 1), [], Core.Exprs.fvar(0), []) => Result.Err(Fail.Reject("failed to restore nested inductive types, auxiliary type is not applied to all parameters"))
 
 fn auxCtorApp(ns: NS, as: List<Expr>, nested: Expr, auxI: Name, f: Name, args: List<Expr>) -> Result<Expr, Fail>
     ? "auxI.c As fields becomes I.c Ds fields."
@@ -760,7 +869,7 @@ fn auxCtorApp(ns: NS, as: List<Expr>, nested: Expr, auxI: Name, f: Name, args: L
             _ -> Result.Err(reject("failed to restore nested inductive types, nested occurrence is not an inductive type application"))
 
 verify auxCtorApp
-    auxCtorApp(NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 1, lvls = [], aux = [], types = [], next = 1), [], Core.Exprs.fvar(0), Core.Names.anon(), Core.Names.anon(), []) => Result.Err(Fail.Reject("failed to restore nested inductive types, auxiliary constructor is not applied to all parameters"))
+    auxCtorApp(NS(syntax = Option.None, st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 1, lvls = [], aux = [], types = [], next = 1), [], Core.Exprs.fvar(0), Core.Names.anon(), Core.Names.anon(), []) => Result.Err(Fail.Reject("failed to restore nested inductive types, auxiliary constructor is not applied to all parameters"))
 
 fn recheck(rc: RC, ns: NS, blk: Blk) -> Result<Map<Name, Const>, Fail>
     ? "The occurrences replaced by auxiliary types, then every restored constant, are type checked in the new environment."

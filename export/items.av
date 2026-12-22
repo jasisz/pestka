@@ -282,7 +282,17 @@ fn binderOf(t: Tables, o: List<Tuple<String, J>>, isLam: Bool) -> Result<Expr, S
     ty = Export.Tables.expr(t, Json.Access.int(o, "type")?)?
     body = Export.Tables.expr(t, Json.Access.int(o, "body")?)?
     bi = binderInfo(Json.Access.text(o, "binderInfo")?)?
-    Result.Ok(binderNode(n, ty, body, bi, isLam))
+    Result.Ok(binderNode(n, domain(t.noteBinders, n, bi, ty), body, bi, isLam))
+
+fn domain(note: Bool, n: Name, bi: Binder, ty: Expr) -> Expr
+    ? "Only the second reading for nested occurrences keeps names and binder info."
+    match note
+        false -> ty
+        true -> Core.Exprs.notedDomain(n, bi, ty)
+
+verify domain
+    domain(false, Core.Names.anon(), Binder.Implicit, Core.Exprs.bvar(1)) => Core.Exprs.bvar(1)
+    domain(true, Core.Names.anon(), Binder.Implicit, Core.Exprs.bvar(1)) => Core.Exprs.notedDomain(Core.Names.anon(), Binder.Implicit, Core.Exprs.bvar(1))
 
 fn binderNode(n: Name, ty: Expr, body: Expr, bi: Binder, isLam: Bool) -> Expr
     ? "A lambda or a pi from its parts."
@@ -298,7 +308,7 @@ fn binderOfIds(t: Tables, nameIdx: Int, typeIdx: Int, bodyIdx: Int, bi: Binder, 
     n = Export.Tables.name(t, nameIdx)?
     ty = Export.Tables.expr(t, typeIdx)?
     body = Export.Tables.expr(t, bodyIdx)?
-    Result.Ok(binderNode(n, ty, body, bi, isLam))
+    Result.Ok(binderNode(n, domain(t.noteBinders, n, bi, ty), body, bi, isLam))
 
 verify binderOfIds
     binderOfIds(Export.Tables.empty(), 0, 3, 4, Binder.Default, true) => Result.Err("unknown expression index 3")
@@ -332,7 +342,7 @@ fn letOf(t: Tables, o: List<Tuple<String, J>>) -> Result<Expr, String>
     n = Export.Tables.name(t, Json.Access.int(o, "name")?)?
     ty = Export.Tables.expr(t, Json.Access.int(o, "type")?)?
     v = Export.Tables.expr(t, Json.Access.int(o, "value")?)?
-    Result.Ok(Core.Exprs.letWith(n, ty, v, Export.Tables.expr(t, Json.Access.int(o, "body")?)?, Json.Access.bool(o, "nondep")?))
+    Result.Ok(Core.Exprs.letWith(n, domain(t.noteBinders, n, Binder.Default, ty), v, Export.Tables.expr(t, Json.Access.int(o, "body")?)?, Json.Access.bool(o, "nondep")?))
 
 verify letOf
     letOf(Export.Tables.empty(), [("name", J.JInt(0)), ("type", J.JInt(0))]) => Result.Err("unknown expression index 0")
@@ -342,7 +352,7 @@ fn letAt(t: Tables, ie: Int, name: Int, ty: Int, value: Int, body: Int, nd: Bool
     n = Export.Tables.name(t, name)?
     tt = Export.Tables.expr(t, ty)?
     v = Export.Tables.expr(t, value)?
-    e = Core.Exprs.letWith(n, tt, v, Export.Tables.expr(t, body)?, nd)
+    e = Core.Exprs.letWith(n, domain(t.noteBinders, n, Binder.Default, tt), v, Export.Tables.expr(t, body)?, nd)
     Export.Tables.addExpr(t, ie, e)
 
 verify letAt

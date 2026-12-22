@@ -3,7 +3,7 @@ module Stream
         "Reads an export file a chunk at a time and feeds its lines in order,"
         "the header first. Only one chunk's text and lines are held at once:"
         "on mathlib the whole text is 5.9 GB and its lines as much again."
-    exposes [Outcome, readFile]
+    exposes [Outcome, readFile, readBinders]
     depends [Bytes, Export.Reader, Export.Tables]
     effects [Disk.readBytesAt]
 
@@ -21,6 +21,11 @@ fn readFile(path: String, workers: Int) -> Outcome
     ? "Reads and parses the whole file, a chunk at a time, the parsing shared out among workers."
     ! [Disk.readBytesAt]
     chunked(path, 0, "", Export.Tables.empty(), 1, workers)
+
+fn readBinders(path: String) -> Outcome
+    ? "Read the original ndjson again for nested equality, even if the first pass packed it in memory."
+    ! [Disk.readBytesAt]
+    chunked(path, 0, "", Tables.update(Export.Tables.empty(), noteBinders = true), 1, 1)
 
 decision ChunksSplitWhereRead
     date = "2026-10-24"

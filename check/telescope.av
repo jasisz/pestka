@@ -120,6 +120,7 @@ fn mentionNode(e: Expr, rest: List<Expr>, ns: List<Name>, seen: Map<Core.Exprs.K
         Expr.Lam(_, t, b) -> mentionWalk(List.prepend(t, List.prepend(b, rest)), ns, seen)
         Expr.Pi(_, t, b) -> mentionWalk(List.prepend(t, List.prepend(b, rest)), ns, seen)
         Expr.Let(_, _, t, v, b) -> mentionWalk(List.prepend(t, List.prepend(v, List.prepend(b, rest))), ns, seen)
+        Expr.BinderNote(_, _, _, x) -> mentionWalk(List.prepend(x, rest), ns, seen)
         Expr.Proj(_, _, _, x) -> mentionWalk(List.prepend(x, rest), ns, seen)
         _ -> mentionWalk(rest, ns, seen)
 
