@@ -166,16 +166,24 @@ record RS
 
 fn reservedSeen(e: Expr, seen: Map<Int, List<Expr>>) -> RS
     ? "The walk, skipping a node already walked (no hit there, or the walk would have ended)."
-    h = Core.Exprs.hashOf(e)
+    match Core.Exprs.isSmall(e)
+        true -> reservedNew(e, seen)
+        false -> reservedLarge(e, seen, Core.Exprs.hashOf(e))
+
+verify reservedSeen
+    reservedSeen(Core.Exprs.cnst(Core.Names.str(Core.Names.str(Core.Names.anon(), "_nested"), "X"), []), {}).hit => true
+    reservedSeen(Core.Exprs.fvar(0), {}).hit => false
+
+fn reservedLarge(e: Expr, seen: Map<Int, List<Expr>>, h: Int) -> RS
+    ? "Remember only large nodes, as in NestedSeenOnce."
     match Map.get(seen, h)
         Option.Some(xs) -> match List.contains(xs, e)
             true -> RS(hit = false, seen = seen)
             false -> reservedNew(e, Map.set(seen, h, List.prepend(e, xs)))
         Option.None -> reservedNew(e, Map.set(seen, h, [e]))
 
-verify reservedSeen
-    reservedSeen(Core.Exprs.cnst(Core.Names.str(Core.Names.str(Core.Names.anon(), "_nested"), "X"), []), {}).hit => true
-    reservedSeen(Core.Exprs.fvar(0), {}).hit => false
+verify reservedLarge
+    reservedLarge(Core.Exprs.fvar(0), {}, 1).hit => false
 
 fn reservedNew(e: Expr, seen: Map<Int, List<Expr>>) -> RS
     ? "One node not walked before."

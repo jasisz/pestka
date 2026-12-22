@@ -8,8 +8,8 @@ module Nested
         "any other; then the auxiliary types are turned back into the"
         "occurrences they stand for, their recursors renamed rec_1, rec_2,"
         "..., and everything rewritten is checked again."
-    exposes [NS, hasNested, eliminate, restoreAll, paramsAreBinders]
-    depends [Core.Names, Core.Levels, Core.Exprs, Core.Subst, Core.Apps, Core.Decls, Check.State, Check.Tc, Check.Telescope, Check.Blk]
+    exposes [NS, eliminate, restoreAll, paramsAreBinders]
+    depends [Core.Names, Core.Levels, Core.Exprs, Core.Subst, Core.Apps, Core.Decls, Core.Cache, Check.State, Check.Tc, Check.Telescope, Check.Blk]
     effects []
 
 record NS
@@ -22,9 +22,14 @@ record NS
     types: List<TypeIn>
     next: Int
 
+type Rewrite
+    Replace
+    Restore(Map<Name, Const>, List<Tuple<Name, Name>>)
+
 record NE
     ns: NS
     e: Expr
+    memo: Map<Core.Exprs.Key, Bucket>
 
 record NO
     ns: NS
@@ -79,39 +84,6 @@ fn nestedPrefix() -> Name
 
 verify nestedPrefix
     Core.Names.render(nestedPrefix()) => "_nested"
-
-fn hasNested(env: Env, names: List<Name>, tins: List<TypeIn>) -> Bool
-    ? "Some constructor has a nested occurrence."
-    match tins
-        [] -> false
-        [t, ..rest] -> Bool.or(ctorsNested(env, names, t.ctors), hasNested(env, names, rest))
-
-verify hasNested
-    hasNested(Check.State.envEmpty(), [], []) => false
-
-fn ctorsNested(env: Env, names: List<Name>, cs: List<CtorIn>) -> Bool
-    ? "Over constructor types."
-    match cs
-        [] -> false
-        [c, ..rest] -> Bool.or(occursIn(env, names, c.ty), ctorsNested(env, names, rest))
-
-verify ctorsNested
-    ctorsNested(Check.State.envEmpty(), [], []) => false
-
-fn occursIn(env: Env, names: List<Name>, e: Expr) -> Bool
-    ? "A nested occurrence anywhere in e."
-    match nestedInd(env, names, e)
-        Option.Some -> true
-        Option.None -> match e
-            Expr.App(_, f, a) -> Bool.or(occursIn(env, names, f), occursIn(env, names, a))
-            Expr.Lam(_, t, b) -> Bool.or(occursIn(env, names, t), occursIn(env, names, b))
-            Expr.Pi(_, t, b) -> Bool.or(occursIn(env, names, t), occursIn(env, names, b))
-            Expr.Let(_, _, t, v, b) -> Bool.or(occursIn(env, names, t), Bool.or(occursIn(env, names, v), occursIn(env, names, b)))
-            Expr.Proj(_, _, _, x) -> occursIn(env, names, x)
-            _ -> false
-
-verify occursIn
-    occursIn(Check.State.envEmpty(), [], Core.Exprs.fvar(0)) => false
 
 fn nestedInd(env: Env, names: List<Name>, e: Expr) -> Option<IndType>
     ? "e is I As is with I an earlier inductive type, fully given its parameters, one of which mentions the block."
@@ -216,7 +188,7 @@ fn queue(ns: NS, q: Int) -> Result<NS, Fail>
         [t, .._] -> queue(retype(ctorsDone(ns, t.ctors, [])?, q, t), q + 1)
 
 verify queue
-    queue(NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), 0) == Result.Err(Fail.Reject("x")) => false
+    queue(emptyNS(), 0) == Result.Err(Fail.Reject("x")) => false
 
 record NC
     ns: NS
@@ -227,7 +199,7 @@ fn retype(r: NC, q: Int, t: TypeIn) -> NS
     NS.update(r.ns, types = List.concat(List.take(r.ns.types, q), List.prepend(TypeIn.update(t, ctors = r.ctors), List.drop(r.ns.types, q + 1))))
 
 verify retype
-    retype(NC(ns = NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), ctors = []), 0, TypeIn(name = Core.Names.anon(), ty = Core.Exprs.bvar(0), ctors = [], flags = Option.None)).types => [TypeIn(name = Core.Names.anon(), ty = Core.Exprs.bvar(0), ctors = [], flags = Option.None)]
+    retype(NC(ns = emptyNS(), ctors = []), 0, TypeIn(name = Core.Names.anon(), ty = Core.Exprs.bvar(0), ctors = [], flags = Option.None)).types => [TypeIn(name = Core.Names.anon(), ty = Core.Exprs.bvar(0), ctors = [], flags = Option.None)]
 
 fn ctorsDone(ns: NS, cs: List<CtorIn>, acc: List<CtorIn>) -> Result<NC, Fail>
     ? "Rewrites each constructor type under its own parameter variables."
@@ -236,67 +208,113 @@ fn ctorsDone(ns: NS, cs: List<CtorIn>, acc: List<CtorIn>) -> Result<NC, Fail>
         [c, ..rest] -> ctorRewritten(getParams(ns.st, c.ty, ns.nparams, [])?, ns, c, rest, acc)
 
 verify ctorsDone
-    ctorsDone(NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), [], []) == Result.Err(Fail.Reject("x")) => false
+    ctorsDone(emptyNS(), [], []) == Result.Err(Fail.Reject("x")) => false
 
 fn ctorRewritten(p: PS, ns: NS, c: CtorIn, rest: List<CtorIn>, acc: List<CtorIn>) -> Result<NC, Fail>
     ? "Replaces the nested occurrences in the constructor's fields and result."
-    r = replaceAll(NS.update(ns, st = p.st), p.xs, p.body)?
+    r = rewrite(Rewrite.Replace, NS.update(ns, st = p.st), p.xs, p.body, Core.Cache.empty())?
     ctorsDone(r.ns, rest, List.prepend(CtorIn(name = c.name, ty = Check.Telescope.piBinding(r.ns.st, p.xs, r.e)), acc))
 
 verify ctorRewritten
-    ctorRewritten(PS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), xs = [], body = Core.Exprs.fvar(0)), NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), CtorIn(name = Core.Names.anon(), ty = Core.Exprs.bvar(0)), [], []) == Result.Err(Fail.Reject("x")) => false
+    ctorRewritten(PS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), xs = [], body = Core.Exprs.fvar(0)), emptyNS(), CtorIn(name = Core.Names.anon(), ty = Core.Exprs.bvar(0)), [], []) == Result.Err(Fail.Reject("x")) => false
 
-fn replaceAll(ns: NS, as: List<Expr>, e: Expr) -> Result<NE, Fail>
-    ? "Top-down: a nested occurrence is replaced whole; otherwise the children are visited."
-    r = replaceIfNested(ns, as, e)?
+decision SharedNestedTypes
+    date = "2026-12-22"
+    reason =
+        "Both introducing auxiliary types and restoring them walked each"
+        "path in a shared type, even in a part with no nested occurrence."
+        "The first visit creates a group before its result is remembered."
+        "Further visits reuse that result and keep every group created in"
+        "the meantime. The parameters stay fixed for one open body. The"
+        "rewrite never opens inner binders, so it needs no depth in its"
+        "key. Use the same threshold as NestedSeenOnce."
+    chosen = "SharedNestedTypes"
+    rejected = ["TreeWalk", "MemoAcrossConstructors"]
+    impacts = [ctorRewritten, restoreExpr, rewrite, rewriteNode]
+
+fn emptyNS() -> NS
+    ? "An empty block for examples."
+    NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1)
+
+verify emptyNS
+    emptyNS().next => 1
+
+fn rewrite(mode: Rewrite, ns: NS, as: List<Expr>, e: Expr, memo: Map<Core.Exprs.Key, Bucket>) -> Result<NE, Fail>
+    ? "Top down in either direction. A hit returns only the expression, with the current block."
+    match Core.Exprs.isSmall(e)
+        true -> rewriteNode(mode, ns, as, e, memo)
+        false -> match Check.State.cacheGet(memo, e)
+            Option.Some(x) -> Result.Ok(NE(ns = ns, e = x, memo = memo))
+            Option.None -> remember(rewriteNode(mode, ns, as, e, memo)?, e)
+
+verify rewrite
+    rewrite(Rewrite.Replace, emptyNS(), [], Core.Exprs.fvar(1), {}) => Result.Ok(NE(ns = emptyNS(), e = Core.Exprs.fvar(1), memo = {}))
+
+fn remember(r: NE, e: Expr) -> Result<NE, Fail>
+    ? "Remember the result under the original term. The cache checks the entire term on a hash hit."
+    Result.Ok(NE.update(r, memo = Check.State.cachePut(r.memo, e, r.e)))
+
+verify remember
+    remember(NE(ns = emptyNS(), e = Core.Exprs.fvar(1), memo = {}), Core.Exprs.fvar(0)) == Result.Err(Fail.Reject("x")) => false
+
+fn rewriteNode(mode: Rewrite, ns: NS, as: List<Expr>, e: Expr, memo: Map<Core.Exprs.Key, Bucket>) -> Result<NE, Fail>
+    ? "A matched occurrence is replaced whole. Otherwise visit its children in order."
+    r = atHead(mode, ns, as, e)?
     match r.o
-        Option.Some(x) -> Result.Ok(NE(ns = r.ns, e = x))
-        Option.None -> replaceKids(r.ns, as, e)
+        Option.Some(x) -> Result.Ok(NE(ns = r.ns, e = x, memo = memo))
+        Option.None -> rewriteKids(mode, r.ns, as, e, memo)
 
-verify replaceAll
-    replaceAll(NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), [], Core.Exprs.fvar(0)) == Result.Err(Fail.Reject("x")) => false
+verify rewriteNode
+    rewriteNode(Rewrite.Restore({}, []), emptyNS(), [], Core.Exprs.fvar(0), {}) => Result.Ok(NE(ns = emptyNS(), e = Core.Exprs.fvar(0), memo = {}))
 
-fn replaceKids(ns: NS, as: List<Expr>, e: Expr) -> Result<NE, Fail>
-    ? "The children of a node."
+fn atHead(mode: Rewrite, ns: NS, as: List<Expr>, e: Expr) -> Result<NO, Fail>
+    ? "Introducing a group can change the block. Restoring one only reads it."
+    match mode
+        Rewrite.Replace -> replaceIfNested(ns, as, e)
+        Rewrite.Restore(auxEnv, recMap) -> Result.Ok(NO(ns = ns, o = restoreHead(auxEnv, ns, recMap, as, e)?))
+
+verify atHead
+    atHead(Rewrite.Replace, emptyNS(), [], Core.Exprs.bvar(0)) => Result.Ok(NO(ns = emptyNS(), o = Option.None))
+
+fn rewriteKids(mode: Rewrite, ns: NS, as: List<Expr>, e: Expr, memo: Map<Core.Exprs.Key, Bucket>) -> Result<NE, Fail>
+    ? "Visit the children from left to right with the groups and cache found so far."
     match e
-        Expr.App(_, f, a) -> kids2(ns, as, f, a, 0, Core.Names.anon(), Binder.Default)
-        Expr.Lam(_, t, b) -> kids2(ns, as, t, b, 1, Core.Names.anon(), Binder.Default)
-        Expr.Pi(_, t, b) -> kids2(ns, as, t, b, 2, Core.Names.anon(), Binder.Default)
-        Expr.Let(_, nd, t, v, b) -> kidsLet(nd, ns, as, Core.Names.anon(), t, v, b)
-        Expr.Proj(_, s, i, x) -> kidsProj(replaceAll(ns, as, x)?, s, i)
-        _ -> Result.Ok(NE(ns = ns, e = e))
+        Expr.App(_, f, a) -> kids2(mode, rewrite(mode, ns, as, f, memo)?, as, a, e)
+        Expr.Lam(_, t, b) -> kids2(mode, rewrite(mode, ns, as, t, memo)?, as, b, e)
+        Expr.Pi(_, t, b) -> kids2(mode, rewrite(mode, ns, as, t, memo)?, as, b, e)
+        Expr.Let(_, nd, t, v, b) -> kidsLet(mode, rewrite(mode, ns, as, t, memo)?, as, v, b, nd)
+        Expr.Proj(_, s, i, x) -> kidsProj(rewrite(mode, ns, as, x, memo)?, s, i)
+        _ -> Result.Ok(NE(ns = ns, e = e, memo = memo))
 
-verify replaceKids
-    replaceKids(NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), [], Core.Exprs.fvar(0)) == Result.Err(Fail.Reject("x")) => false
+verify rewriteKids
+    rewriteKids(Rewrite.Replace, emptyNS(), [], Core.Exprs.fvar(1), {}) => Result.Ok(NE(ns = emptyNS(), e = Core.Exprs.fvar(1), memo = {}))
 
-fn kids2(ns: NS, as: List<Expr>, x: Expr, y: Expr, kind: Int, n: Name, bi: Binder) -> Result<NE, Fail>
-    ? "Two children of an application (kind 0), lambda (1) or pi (2)."
-    rx = replaceAll(ns, as, x)?
-    ry = replaceAll(rx.ns, as, y)?
-    match kind
-        0 -> Result.Ok(NE(ns = ry.ns, e = Core.Exprs.app(rx.e, ry.e)))
-        1 -> Result.Ok(NE(ns = ry.ns, e = Core.Exprs.lam(n, rx.e, ry.e, bi)))
-        _ -> Result.Ok(NE(ns = ry.ns, e = Core.Exprs.pi(n, rx.e, ry.e, bi)))
+fn kids2(mode: Rewrite, x: NE, as: List<Expr>, y: Expr, e: Expr) -> Result<NE, Fail>
+    ? "The second child of an application, lambda or pi."
+    r = rewrite(mode, x.ns, as, y, x.memo)?
+    match e
+        Expr.Lam -> Result.Ok(NE.update(r, e = Core.Exprs.lam(Core.Names.anon(), x.e, r.e, Binder.Default)))
+        Expr.Pi -> Result.Ok(NE.update(r, e = Core.Exprs.pi(Core.Names.anon(), x.e, r.e, Binder.Default)))
+        _ -> Result.Ok(NE.update(r, e = Core.Exprs.app(x.e, r.e)))
 
 verify kids2
-    kids2(NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), [], Core.Exprs.fvar(0), Core.Exprs.fvar(1), 0, Core.Names.anon(), Binder.Default) == Result.Err(Fail.Reject("x")) => false
+    kids2(Rewrite.Replace, NE(ns = emptyNS(), e = Core.Exprs.fvar(0), memo = {}), [], Core.Exprs.fvar(1), Core.Exprs.app(Core.Exprs.fvar(0), Core.Exprs.fvar(1))) => Result.Ok(NE(ns = emptyNS(), e = Core.Exprs.app(Core.Exprs.fvar(0), Core.Exprs.fvar(1)), memo = {}))
 
-fn kidsLet(nd: Bool, ns: NS, as: List<Expr>, n: Name, t: Expr, v: Expr, b: Expr) -> Result<NE, Fail>
-    ? "The three children of a let."
-    rt = replaceAll(ns, as, t)?
-    rv = replaceAll(rt.ns, as, v)?
-    rb = replaceAll(rv.ns, as, b)?
-    Result.Ok(NE(ns = rb.ns, e = Core.Exprs.letWith(n, rt.e, rv.e, rb.e, nd)))
+fn kidsLet(mode: Rewrite, t: NE, as: List<Expr>, v: Expr, b: Expr, nd: Bool) -> Result<NE, Fail>
+    ? "The value and body of a let. Both directions keep nondep."
+    rv = rewrite(mode, t.ns, as, v, t.memo)?
+    rb = rewrite(mode, rv.ns, as, b, rv.memo)?
+    Result.Ok(NE.update(rb, e = Core.Exprs.letWith(Core.Names.anon(), t.e, rv.e, rb.e, nd)))
 
 verify kidsLet
-    kidsLet(false, NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), [], Core.Names.anon(), Core.Exprs.fvar(0), Core.Exprs.fvar(0), Core.Exprs.fvar(0)) == Result.Err(Fail.Reject("x")) => false
+    kidsLet(Rewrite.Replace, NE(ns = emptyNS(), e = Core.Exprs.fvar(0), memo = {}), [], Core.Exprs.fvar(1), Core.Exprs.bvar(0), true) => Result.Ok(NE(ns = emptyNS(), e = Core.Exprs.letWith(Core.Names.anon(), Core.Exprs.fvar(0), Core.Exprs.fvar(1), Core.Exprs.bvar(0), true), memo = {}))
 
 fn kidsProj(r: NE, s: Name, i: Int) -> Result<NE, Fail>
     ? "The projected structure."
-    Result.Ok(NE(ns = r.ns, e = Core.Exprs.proj(s, i, r.e)))
+    Result.Ok(NE.update(r, e = Core.Exprs.proj(s, i, r.e)))
 
 verify kidsProj
-    kidsProj(NE(ns = NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), e = Core.Exprs.fvar(0)), Core.Names.anon(), 0) == Result.Err(Fail.Reject("x")) => false
+    kidsProj(NE(ns = emptyNS(), e = Core.Exprs.fvar(0), memo = {}), Core.Names.anon(), 1) => Result.Ok(NE(ns = emptyNS(), e = Core.Exprs.proj(Core.Names.anon(), 1, Core.Exprs.fvar(0)), memo = {}))
 
 fn replaceIfNested(ns: NS, as: List<Expr>, e: Expr) -> Result<NO, Fail>
     ? "A nested occurrence becomes its auxiliary type applied to the block's parameters and the indices."
@@ -307,7 +325,7 @@ fn replaceIfNested(ns: NS, as: List<Expr>, e: Expr) -> Result<NO, Fail>
             false -> nestedFound(ns, as, e, iv)
 
 verify replaceIfNested
-    replaceIfNested(NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), [], Core.Exprs.fvar(0)) == Result.Err(Fail.Reject("x")) => false
+    replaceIfNested(emptyNS(), [], Core.Exprs.fvar(0)) == Result.Err(Fail.Reject("x")) => false
 
 fn nestedFound(ns: NS, as: List<Expr>, e: Expr, iv: IndType) -> Result<NO, Fail>
     ? "Reuses the auxiliary type of an equal occurrence, or creates the whole group's."
@@ -325,7 +343,7 @@ fn auxApp(ns: NS, aux: Name, as: List<Expr>, rest: List<Expr>) -> Expr
     Core.Apps.mkApps(Core.Apps.mkApps(Core.Exprs.cnst(aux, ns.lvls), as), rest)
 
 verify auxApp
-    auxApp(NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), Core.Names.anon(), [], []) => Core.Exprs.cnst(Core.Names.anon(), [])
+    auxApp(emptyNS(), Core.Names.anon(), [], []) => Core.Exprs.cnst(Core.Names.anon(), [])
 
 fn lookupAux(aux: List<Tuple<Expr, Name>>, e: Expr) -> Option<Name>
     ? "The auxiliary type standing for an equal occurrence."
@@ -348,7 +366,7 @@ fn createGroup(ns: NS, as: List<Expr>, iv: IndType, fn0: Expr, args: List<Expr>)
     Result.Ok(NO(ns = r.ns, o = r.result))
 
 verify createGroup
-    createGroup(NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), [], IndType(head = Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), numParams = 0, numIndices = 0, all = [], ctors = [], numNested = 0, isRec = false, isUnsafe = false, isReflexive = Option.Some(false), flags = Option.None), Core.Exprs.fvar(0), []) => Result.Ok(NO(ns = NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), o = Option.None))
+    createGroup(emptyNS(), [], IndType(head = Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), numParams = 0, numIndices = 0, all = [], ctors = [], numNested = 0, isRec = false, isUnsafe = false, isReflexive = Option.Some(false), flags = Option.None), Core.Exprs.fvar(0), []) => Result.Ok(NO(ns = emptyNS(), o = Option.None))
 
 fn groupMembers(gr: GR, as: List<Expr>, iv: IndType, iName: Option<Name>, fn0: Expr, args: List<Expr>, js: List<Name>) -> Result<GR, Fail>
     ? "Creates each member's auxiliary type and constructors."
@@ -357,7 +375,7 @@ fn groupMembers(gr: GR, as: List<Expr>, iv: IndType, iName: Option<Name>, fn0: E
         [j, ..rest] -> groupMembers(oneMember(gr, as, iv, iName, fn0, args, j, uniqueName(gr.ns, concatNames(nestedPrefix(), j), gr.ns.next))?, as, iv, iName, fn0, args, rest)
 
 verify groupMembers
-    groupMembers(GR(ns = NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), result = Option.None), [], IndType(head = Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), numParams = 0, numIndices = 0, all = [], ctors = [], numNested = 0, isRec = false, isUnsafe = false, isReflexive = Option.Some(false), flags = Option.None), Option.None, Core.Exprs.fvar(0), [], []) == Result.Err(Fail.Reject("x")) => false
+    groupMembers(GR(ns = emptyNS(), result = Option.None), [], IndType(head = Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), numParams = 0, numIndices = 0, all = [], ctors = [], numNested = 0, isRec = false, isUnsafe = false, isReflexive = Option.Some(false), flags = Option.None), Option.None, Core.Exprs.fvar(0), [], []) == Result.Err(Fail.Reject("x")) => false
 
 record UN
     name: Name
@@ -370,7 +388,7 @@ fn uniqueName(ns: NS, n: Name, i: Int) -> UN
         false -> UN(name = appendAfter(n, i), next = i + 1)
 
 verify uniqueName
-    Core.Names.render(uniqueName(NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), Core.Names.str(Core.Names.anon(), "x"), 3).name) => "x_3"
+    Core.Names.render(uniqueName(emptyNS(), Core.Names.str(Core.Names.anon(), "x"), 3).name) => "x_3"
 
 fn levelsOf(fn0: Expr) -> List<Level>
     ? "Universe levels of the nested type's head."
@@ -395,7 +413,7 @@ fn oneMember(gr: GR, as: List<Expr>, iv: IndType, iName: Option<Name>, fn0: Expr
         false -> Result.Ok(GR(ns = ns2, result = gr.result))
 
 verify oneMember
-    oneMember(GR(ns = NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), result = Option.None), [], IndType(head = Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), numParams = 0, numIndices = 0, all = [], ctors = [], numNested = 0, isRec = false, isUnsafe = false, isReflexive = Option.Some(false), flags = Option.None), Option.None, Core.Exprs.fvar(0), [], Core.Names.anon(), UN(name = Core.Names.anon(), next = 2)) => Result.Err(Fail.Reject("invalid nested inductive datatype, ill-formed declaration"))
+    oneMember(GR(ns = emptyNS(), result = Option.None), [], IndType(head = Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), numParams = 0, numIndices = 0, all = [], ctors = [], numNested = 0, isRec = false, isUnsafe = false, isReflexive = Option.Some(false), flags = Option.None), Option.None, Core.Exprs.fvar(0), [], Core.Names.anon(), UN(name = Core.Names.anon(), next = 2)) => Result.Err(Fail.Reject("invalid nested inductive datatype, ill-formed declaration"))
 
 decision AuxFlagsFromBlockAndMember
     date = "2026-11-24"
@@ -464,7 +482,7 @@ fn auxCtors(ns: NS, as: List<Expr>, cs: List<Name>, j: Name, aux: Name, ilvls: L
         [c, ..rest] -> auxCtors(ns, as, rest, j, aux, ilvls, np, ps, List.prepend(CtorIn(name = replacePrefix(c, j, aux), ty = Check.Telescope.piBinding(ns.st, as, instPiParams(Core.Subst.instLevelParams(ctorType(ns.env, c), ctorParams(ns.env, c), ilvls), np, ps)?)), acc))
 
 verify auxCtors
-    auxCtors(NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), [], [], Core.Names.anon(), Core.Names.anon(), [], 0, [], []) => Result.Ok([])
+    auxCtors(emptyNS(), [], [], Core.Names.anon(), Core.Names.anon(), [], 0, [], []) => Result.Ok([])
 
 fn ctorType(env: Env, c: Name) -> Expr
     ? "A constructor's type from the environment."
@@ -497,7 +515,7 @@ fn restoreAll(origEnv: Env, auxEnv: Map<Name, Const>, blk: Blk, ns: NS) -> Resul
     recheck(rc2, ns, blk)
 
 verify restoreAll
-    restoreAll(Check.State.envEmpty(), {}, Check.Blk.start([], 0, [], 0), NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1)) == Result.Err(Fail.Reject("x")) => false
+    restoreAll(Check.State.envEmpty(), {}, Check.Blk.start([], 0, [], 0), emptyNS()) == Result.Err(Fail.Reject("x")) => false
 
 fn firstName(ns: List<Name>) -> Name
     ? "The block's first type name."
@@ -566,7 +584,7 @@ fn restoreTypes(rc: RC, auxEnv: Map<Name, Const>, ns: NS, recMap: List<Tuple<Nam
         [t, ..rest] -> restoreTypes(restoreType(rc, auxEnv, ns, users, Map.get(auxEnv, t))?, auxEnv, ns, recMap, users, rest)
 
 verify restoreTypes
-    restoreTypes(RC(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = {}, names = []), {}, NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), [], [], []) == Result.Err(Fail.Reject("x")) => false
+    restoreTypes(RC(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = {}, names = []), {}, emptyNS(), [], [], []) == Result.Err(Fail.Reject("x")) => false
 
 fn restoreType(rc: RC, auxEnv: Map<Name, Const>, ns: NS, users: List<Name>, c: Option<Const>) -> Result<RC, Fail>
     ? "One real type."
@@ -575,7 +593,7 @@ fn restoreType(rc: RC, auxEnv: Map<Name, Const>, ns: NS, users: List<Name>, c: O
         _ -> Result.Err(reject("internal: a type of the nested block is missing"))
 
 verify restoreType
-    restoreType(RC(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = {}, names = []), {}, NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), [], Option.None) => Result.Err(Fail.Reject("internal: a type of the nested block is missing"))
+    restoreType(RC(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = {}, names = []), {}, emptyNS(), [], Option.None) => Result.Err(Fail.Reject("internal: a type of the nested block is missing"))
 
 fn declared(rc: RC, n: Name, c: Const) -> Result<RC, Fail>
     ? "Adds a constant whose name must be new."
@@ -593,7 +611,7 @@ fn restoreCtors(rc: RC, auxEnv: Map<Name, Const>, ns: NS, cs: List<Name>) -> Res
         [c, ..rest] -> restoreCtors(restoreCtor(rc, auxEnv, ns, Map.get(auxEnv, c))?, auxEnv, ns, rest)
 
 verify restoreCtors
-    restoreCtors(RC(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = {}, names = []), {}, NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), []) == Result.Err(Fail.Reject("x")) => false
+    restoreCtors(RC(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = {}, names = []), {}, emptyNS(), []) == Result.Err(Fail.Reject("x")) => false
 
 fn restoreCtor(rc: RC, auxEnv: Map<Name, Const>, ns: NS, c: Option<Const>) -> Result<RC, Fail>
     ? "One constructor."
@@ -602,7 +620,7 @@ fn restoreCtor(rc: RC, auxEnv: Map<Name, Const>, ns: NS, c: Option<Const>) -> Re
         _ -> Result.Err(reject("internal: a constructor of the nested block is missing"))
 
 verify restoreCtor
-    restoreCtor(RC(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = {}, names = []), {}, NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), Option.None) => Result.Err(Fail.Reject("internal: a constructor of the nested block is missing"))
+    restoreCtor(RC(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = {}, names = []), {}, emptyNS(), Option.None) => Result.Err(Fail.Reject("internal: a constructor of the nested block is missing"))
 
 fn ctorRestored(r: RE, rc: RC, k: Ctor) -> Result<RC, Fail>
     ? "Adds the restored constructor."
@@ -618,7 +636,7 @@ fn restoreRecs(rc: RC, auxEnv: Map<Name, Const>, ns: NS, recMap: List<Tuple<Name
         [r, ..rest] -> restoreRecs(restoreRec(rc, auxEnv, ns, recMap, users, r, Map.get(auxEnv, r))?, auxEnv, ns, recMap, users, rest)
 
 verify restoreRecs
-    restoreRecs(RC(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = {}, names = []), {}, NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), [], [], []) == Result.Err(Fail.Reject("x")) => false
+    restoreRecs(RC(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = {}, names = []), {}, emptyNS(), [], [], []) == Result.Err(Fail.Reject("x")) => false
 
 fn restoreRec(rc: RC, auxEnv: Map<Name, Const>, ns: NS, recMap: List<Tuple<Name, Name>>, users: List<Name>, old: Name, c: Option<Const>) -> Result<RC, Fail>
     ? "The recursor's type and rules restored; a renamed recursor's rules name the real constructors."
@@ -627,7 +645,7 @@ fn restoreRec(rc: RC, auxEnv: Map<Name, Const>, ns: NS, recMap: List<Tuple<Name,
         _ -> Result.Err(reject("internal: a recursor of the nested block is missing"))
 
 verify restoreRec
-    restoreRec(RC(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = {}, names = []), {}, NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), [], [], Core.Names.anon(), Option.None) => Result.Err(Fail.Reject("internal: a recursor of the nested block is missing"))
+    restoreRec(RC(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = {}, names = []), {}, emptyNS(), [], [], Core.Names.anon(), Option.None) => Result.Err(Fail.Reject("internal: a recursor of the nested block is missing"))
 
 record RL
     st: St
@@ -639,7 +657,7 @@ fn recTyped(ty: RE, rc: RC, auxEnv: Map<Name, Const>, ns: NS, recMap: List<Tuple
     declared(RC.update(rc, st = rl.st), newName, Const.CRec(Check.Tc.withFacts(rl.st, Rec.update(rv, head = Head(name = newName, params = rv.head.params, ty = ty.e), all = users, rules = rl.rules, declared = rl.rules))))
 
 verify recTyped
-    Map.len(Result.withDefault(recTyped(RE(e = Core.Exprs.bvar(0), st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)), RC(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = {}, names = []), {}, NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), [], [], Rec(head = Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), all = [], numParams = 0, numIndices = 0, numMotives = 0, numMinors = 0, rules = [], k = false, isUnsafe = false, major = Core.Names.anon(), majorIsStruct = false, elimAnySort = false, declared = []), Core.Names.anon(), Core.Names.anon()), RC(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = {}, names = [])).env) => 1
+    Map.len(Result.withDefault(recTyped(RE(e = Core.Exprs.bvar(0), st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)), RC(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = {}, names = []), {}, emptyNS(), [], [], Rec(head = Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), all = [], numParams = 0, numIndices = 0, numMotives = 0, numMinors = 0, rules = [], k = false, isUnsafe = false, major = Core.Names.anon(), majorIsStruct = false, elimAnySort = false, declared = []), Core.Names.anon(), Core.Names.anon()), RC(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = {}, names = [])).env) => 1
 
 fn restoreRules(st: St, auxEnv: Map<Name, Const>, ns: NS, recMap: List<Tuple<Name, Name>>, rules: List<RecRule>, renamed: Bool, acc: List<RecRule>) -> Result<RL, Fail>
     ? "Each rule's right-hand side, and its constructor when the recursor was renamed."
@@ -648,7 +666,7 @@ fn restoreRules(st: St, auxEnv: Map<Name, Const>, ns: NS, recMap: List<Tuple<Nam
         [r, ..rest] -> ruleRestored(restoreExpr(st, auxEnv, ns, recMap, r.rhs)?, auxEnv, ns, recMap, r, rest, renamed, acc)
 
 verify restoreRules
-    restoreRules(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), {}, NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), [], [], false, []) == Result.Err(Fail.Reject("x")) => false
+    restoreRules(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), {}, emptyNS(), [], [], false, []) == Result.Err(Fail.Reject("x")) => false
 
 fn ruleRestored(rhs: RE, auxEnv: Map<Name, Const>, ns: NS, recMap: List<Tuple<Name, Name>>, r: RecRule, rest: List<RecRule>, renamed: Bool, acc: List<RecRule>) -> Result<RL, Fail>
     ? "Collects one restored rule."
@@ -656,7 +674,7 @@ fn ruleRestored(rhs: RE, auxEnv: Map<Name, Const>, ns: NS, recMap: List<Tuple<Na
     restoreRules(rhs.st, auxEnv, ns, recMap, rest, renamed, List.prepend(RecRule(ctor = ctor, nfields = r.nfields, rhs = rhs.e), acc))
 
 verify ruleRestored
-    ruleRestored(RE(e = Core.Exprs.bvar(0), st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)), {}, NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), [], RecRule(ctor = Core.Names.anon(), nfields = 0, rhs = Core.Exprs.bvar(0)), [], false, []) == Result.Err(Fail.Reject("x")) => false
+    ruleRestored(RE(e = Core.Exprs.bvar(0), st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)), {}, emptyNS(), [], RecRule(ctor = Core.Names.anon(), nfields = 0, rhs = Core.Exprs.bvar(0)), [], false, []) == Result.Err(Fail.Reject("x")) => false
 
 fn ruleCtor(auxEnv: Map<Name, Const>, ns: NS, c: Name, renamed: Bool) -> Result<Name, Fail>
     ? "An auxiliary constructor becomes the constructor of the type it stands for."
@@ -669,7 +687,7 @@ fn ruleCtor(auxEnv: Map<Name, Const>, ns: NS, c: Name, renamed: Bool) -> Result<
             Option.None -> Result.Err(reject("failed to restore nested inductive types, '{Core.Names.render(c)}' is not a constructor of an auxiliary type"))
 
 verify ruleCtor
-    ruleCtor({}, NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), Core.Names.anon(), false) => Result.Ok(Core.Names.anon())
+    ruleCtor({}, emptyNS(), Core.Names.anon(), false) => Result.Ok(Core.Names.anon())
 
 fn auxCtorOf(auxEnv: Map<Name, Const>, ns: NS, c: Name) -> Option<Tuple<Expr, Name>>
     ? "For a constructor of an auxiliary type: the occurrence that type stands for, and the type."
@@ -680,42 +698,42 @@ fn auxCtorOf(auxEnv: Map<Name, Const>, ns: NS, c: Name) -> Option<Tuple<Expr, Na
         _ -> Option.None
 
 verify auxCtorOf
-    auxCtorOf({}, NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), Core.Names.anon()) => Option.None
+    auxCtorOf({}, emptyNS(), Core.Names.anon()) => Option.None
 
 fn restoreExpr(st: St, auxEnv: Map<Name, Const>, ns: NS, recMap: List<Tuple<Name, Name>>, e: Expr) -> Result<RE, Fail>
     ? "Opens the parameter binders, restores the body, and closes it again the same way."
     ps = getParams(st, e, ns.nparams, [])?
-    body = restoreBody(auxEnv, ns, recMap, ps.xs, ps.body)?
+    body = rewrite(Rewrite.Restore(auxEnv, recMap), ns, ps.xs, ps.body, Core.Cache.empty())?
     match e
-        Expr.Pi -> Result.Ok(RE(e = Check.Telescope.piBinding(ps.st, ps.xs, body), st = ps.st))
-        _ -> Result.Ok(RE(e = Check.Telescope.lamBinding(ps.st, ps.xs, body), st = ps.st))
+        Expr.Pi -> Result.Ok(RE(e = Check.Telescope.piBinding(ps.st, ps.xs, body.e), st = ps.st))
+        _ -> Result.Ok(RE(e = Check.Telescope.lamBinding(ps.st, ps.xs, body.e), st = ps.st))
 
 verify restoreExpr
-    restoreExpr(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), {}, NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), [], Core.Exprs.fvar(3)) == Result.Err(Fail.Reject("x")) => false
+    restoreExpr(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), {}, emptyNS(), [], Core.Exprs.fvar(3)) == Result.Err(Fail.Reject("x")) => false
 
-fn restoreBody(auxEnv: Map<Name, Const>, ns: NS, recMap: List<Tuple<Name, Name>>, as: List<Expr>, t: Expr) -> Result<Expr, Fail>
-    ? "Renamed recursors, auxiliary types and auxiliary constructors become what they stand for; elsewhere the children."
+fn restoreHead(auxEnv: Map<Name, Const>, ns: NS, recMap: List<Tuple<Name, Name>>, as: List<Expr>, t: Expr) -> Result<Option<Expr>, Fail>
+    ? "A renamed recursor or an application headed by an auxiliary type or constructor."
     match t
         Expr.Const(_, n, ls) -> match lookupName(recMap, n)
-            Option.Some(n2) -> Result.Ok(Core.Exprs.cnst(n2, ls))
-            Option.None -> restoreHead(auxEnv, ns, recMap, as, t)
-        _ -> restoreHead(auxEnv, ns, recMap, as, t)
-
-verify restoreBody
-    restoreBody({}, NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), [(Core.Names.anon(), Core.Names.str(Core.Names.anon(), "r"))], [], Core.Exprs.cnst(Core.Names.anon(), [])) => Result.Ok(Core.Exprs.cnst(Core.Names.str(Core.Names.anon(), "r"), []))
-
-fn restoreHead(auxEnv: Map<Name, Const>, ns: NS, recMap: List<Tuple<Name, Name>>, as: List<Expr>, t: Expr) -> Result<Expr, Fail>
-    ? "An application headed by an auxiliary type or constructor."
-    match Core.Apps.fnOf(t)
-        Expr.Const(_, f, _) -> match lookupNested(ns.aux, f)
-            Option.Some(nested) -> auxTypeApp(ns, as, nested, Core.Apps.argsOf(t))
-            Option.None -> match auxCtorOf(auxEnv, ns, f)
-                Option.Some((nested, auxI)) -> auxCtorApp(ns, as, nested, auxI, f, Core.Apps.argsOf(t))
-                Option.None -> restoreKids(auxEnv, ns, recMap, as, t)
-        _ -> restoreKids(auxEnv, ns, recMap, as, t)
+            Option.Some(n2) -> Result.Ok(Option.Some(Core.Exprs.cnst(n2, ls)))
+            Option.None -> restoreApp(auxEnv, ns, as, t)
+        _ -> restoreApp(auxEnv, ns, as, t)
 
 verify restoreHead
-    restoreHead({}, NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), [], [], Core.Exprs.fvar(1)) => Result.Ok(Core.Exprs.fvar(1))
+    restoreHead({}, emptyNS(), [(Core.Names.anon(), Core.Names.str(Core.Names.anon(), "r"))], [], Core.Exprs.cnst(Core.Names.anon(), [])) => Result.Ok(Option.Some(Core.Exprs.cnst(Core.Names.str(Core.Names.anon(), "r"), [])))
+
+fn restoreApp(auxEnv: Map<Name, Const>, ns: NS, as: List<Expr>, t: Expr) -> Result<Option<Expr>, Fail>
+    ? "The original application for an auxiliary head, if any."
+    match Core.Apps.fnOf(t)
+        Expr.Const(_, f, _) -> match lookupNested(ns.aux, f)
+            Option.Some(nested) -> Result.Ok(Option.Some(auxTypeApp(ns, as, nested, Core.Apps.argsOf(t))?))
+            Option.None -> match auxCtorOf(auxEnv, ns, f)
+                Option.Some((nested, auxI)) -> Result.Ok(Option.Some(auxCtorApp(ns, as, nested, auxI, f, Core.Apps.argsOf(t))?))
+                Option.None -> Result.Ok(Option.None)
+        _ -> Result.Ok(Option.None)
+
+verify restoreApp
+    restoreApp({}, emptyNS(), [], Core.Exprs.fvar(1)) => Result.Ok(Option.None)
 
 fn inAs(ns: NS, as: List<Expr>, nested: Expr) -> Expr
     ? "The occurrence with the parameters in hand put for the block's parameters."
@@ -744,19 +762,6 @@ fn auxCtorApp(ns: NS, as: List<Expr>, nested: Expr, auxI: Name, f: Name, args: L
 verify auxCtorApp
     auxCtorApp(NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 1, lvls = [], aux = [], types = [], next = 1), [], Core.Exprs.fvar(0), Core.Names.anon(), Core.Names.anon(), []) => Result.Err(Fail.Reject("failed to restore nested inductive types, auxiliary constructor is not applied to all parameters"))
 
-fn restoreKids(auxEnv: Map<Name, Const>, ns: NS, recMap: List<Tuple<Name, Name>>, as: List<Expr>, t: Expr) -> Result<Expr, Fail>
-    ? "The children of a node."
-    match t
-        Expr.App(_, f, a) -> Result.Ok(Core.Exprs.app(restoreBody(auxEnv, ns, recMap, as, f)?, restoreBody(auxEnv, ns, recMap, as, a)?))
-        Expr.Lam(_, d, b) -> Result.Ok(Core.Exprs.lam(Core.Names.anon(), restoreBody(auxEnv, ns, recMap, as, d)?, restoreBody(auxEnv, ns, recMap, as, b)?, Binder.Default))
-        Expr.Pi(_, d, b) -> Result.Ok(Core.Exprs.pi(Core.Names.anon(), restoreBody(auxEnv, ns, recMap, as, d)?, restoreBody(auxEnv, ns, recMap, as, b)?, Binder.Default))
-        Expr.Let(_, nd, d, v, b) -> Result.Ok(Core.Exprs.letWith(Core.Names.anon(), restoreBody(auxEnv, ns, recMap, as, d)?, restoreBody(auxEnv, ns, recMap, as, v)?, restoreBody(auxEnv, ns, recMap, as, b)?, nd))
-        Expr.Proj(_, s, i, x) -> Result.Ok(Core.Exprs.proj(s, i, restoreBody(auxEnv, ns, recMap, as, x)?))
-        _ -> Result.Ok(t)
-
-verify restoreKids
-    restoreKids({}, NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), [], [], Core.Exprs.fvar(1)) => Result.Ok(Core.Exprs.fvar(1))
-
 fn recheck(rc: RC, ns: NS, blk: Blk) -> Result<Map<Name, Const>, Fail>
     ? "The occurrences replaced by auxiliary types, then every restored constant, are type checked in the new environment."
     st = St.update(rc.st, block = rc.env, params = blk.lparams)
@@ -766,7 +771,7 @@ fn recheck(rc: RC, ns: NS, blk: Blk) -> Result<Map<Name, Const>, Fail>
         Result.Err(e) -> Result.Err(e)
 
 verify recheck
-    recheck(RC(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = {}, names = []), NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), Check.Blk.start([], 0, [], 0)) => Result.Ok({})
+    recheck(RC(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = {}, names = []), emptyNS(), Check.Blk.start([], 0, [], 0)) => Result.Ok({})
 
 fn checkNested(st: St, aux: List<Tuple<Expr, Name>>) -> Result<St, Fail>
     ? "The parametric arguments Ds never appear in the auxiliary block, so they are checked here."

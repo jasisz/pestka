@@ -65,6 +65,9 @@
 # hunt_groundNatAdd* (Nat.add at a level, also run with --ground, which
 # must unfold it), hunt_prefix* (a literal before a constant it stands for:
 # rejected on any number of workers, see below).
+# shared_type_{let,nested} are Lean 4.38.0-rc1 exports of the Arena tests
+# perf/shared-type.lean, roots sharedLet and SharedNested. Their sixty
+# shared conjunctions have 2^60 leaves when read as a tree.
 # bytes_* come from Gruszka scripts/byte_vectors.py. Two further probes use
 # the same prelude. In bytes_collapsed the conversion maps every code to
 # zero. In bytes_early the empty literal comes before UInt8.ofNat.

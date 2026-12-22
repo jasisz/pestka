@@ -786,52 +786,108 @@ fn levelsOf(ls: List<Level>, ps: List<Name>, us: List<Level>) -> List<Level>
 verify levelsOf
     levelsOf([Level.Param(Core.Names.anon())], [Core.Names.anon()], [Level.Zero]) => [Level.Zero]
 
+decision SharedLooseVariables
+    date = "2026-12-22"
+    reason =
+        "Dropping an unused let searches the body's type. A shared type"
+        "with sixty conjunctions can have more than a trillion leaves."
+        "The same node under another binder asks a different question."
+        "Keep the node and the shifted index together, checking both on"
+        "a hit. The exact test for a saturated loose range needs the same"
+        "walk. Small trees need neither a work list nor a table."
+    chosen = "SharedLooseVariables"
+    rejected = ["TreeWalk", "ExpressionAlone"]
+    impacts = [hasLooseBVar, hasLoose, looseWalk]
+
 fn hasLooseBVar(e: Expr, i: Int) -> Bool
     ? "Whether bound variable i occurs loose in e."
-    looseAt(e, i)
+    match Core.Exprs.within(e, i)
+        true -> false
+        false -> match Core.Exprs.isSmall(e)
+            true -> looseNode(e, i, false)
+            false -> looseWalk([(e, i)], false, {})
 
 verify hasLooseBVar
     hasLooseBVar(Core.Exprs.lam(Core.Names.anon(), Core.Exprs.bvar(0), Core.Exprs.bvar(1), Binder.Default), 0) => true
     hasLooseBVar(Core.Exprs.lam(Core.Names.anon(), Core.Exprs.sort(Level.Zero), Core.Exprs.bvar(0), Binder.Default), 0) => false
-
-fn looseAt(e: Expr, i: Int) -> Bool
-    ? "hasLooseBVar with the index already shifted for the binders passed."
-    match Core.Exprs.within(e, i)
-        true -> false
-        false -> match e
-            Expr.BVar(_, j) -> Core.Exprs.indexValue(j) == i
-            Expr.App(_, f, a) -> Bool.or(looseAt(f, i), looseAt(a, i))
-            Expr.Lam(_, t, b) -> Bool.or(looseAt(t, i), looseAt(b, i + 1))
-            Expr.Pi(_, t, b) -> Bool.or(looseAt(t, i), looseAt(b, i + 1))
-            Expr.Let(_, _, t, v, b) -> Bool.or(looseAt(t, i), Bool.or(looseAt(v, i), looseAt(b, i + 1)))
-            Expr.Proj(_, _, _, x) -> looseAt(x, i)
-            _ -> false
-
-verify looseAt
-    looseAt(Core.Exprs.bvar(2), 2) => true
-    looseAt(Core.Exprs.bvar(1), 2) => false
+    hasLooseBVar(doubled(Core.Exprs.bvar(1), 8), 0) => false
+    hasLooseBVar(sharedUnderBinder(doubled(Core.Exprs.bvar(1), 5)), 0) => true
 
 fn hasLoose(e: Expr) -> Bool
-    ? "Whether any bound variable occurs loose in e, found by walking it: the exact answer where a stored range is saturated and only bounds the true one."
-    looseFrom(e, 0)
+    ? "Whether any bound variable occurs loose, even where the stored range is saturated."
+    match Core.Exprs.looseRange(e)
+        0 -> false
+        n -> match n < 16383
+            true -> true
+            false -> looseWalk([(e, 0)], true, {})
 
 verify hasLoose
     hasLoose(Core.Exprs.lam(Core.Names.anon(), Core.Exprs.sort(Level.Zero), Core.Exprs.bvar(0), Binder.Default)) => false
     hasLoose(Core.Exprs.lam(Core.Names.anon(), Core.Exprs.sort(Level.Zero), Core.Exprs.bvar(1), Binder.Default)) => true
+    hasLoose(doubled(Core.Exprs.bvar(17000), 6)) => true
 
-fn looseFrom(e: Expr, off: Int) -> Bool
-    ? "hasLoose with off binders passed: a bound variable at or past off is loose. A subterm whose stored range is within off is skipped."
-    match Core.Exprs.within(e, off)
+fn looseWalk(todo: List<Tuple<Expr, Int>>, above: Bool, seen: Map<Core.Exprs.Key, List<Tuple<Expr, Int>>>) -> Bool
+    ? "Look for i, or any index at least i when above is set. Only nodes of 32 or more enter the table."
+    match todo
+        [] -> false
+        [(e, i), ..rest] -> match Core.Exprs.within(e, i)
+            true -> looseWalk(rest, above, seen)
+            false -> match Core.Exprs.isSmall(e)
+                true -> match looseNode(e, i, above)
+                    true -> true
+                    false -> looseWalk(rest, above, seen)
+                false -> looseLarge(e, i, rest, above, seen, Core.Exprs.keyAt(e, i))
+
+verify looseWalk
+    looseWalk([(Core.Exprs.bvar(2), 1)], false, {}) => false
+    looseWalk([(Core.Exprs.bvar(2), 1)], true, {}) => true
+
+fn looseLarge(e: Expr, i: Int, rest: List<Tuple<Expr, Int>>, above: Bool, seen: Map<Core.Exprs.Key, List<Tuple<Expr, Int>>>, key: Core.Exprs.Key) -> Bool
+    ? "Skip a shared subtree only at an index already searched."
+    xs = Option.withDefault(Map.get(seen, key), [])
+    match List.contains(xs, (e, i))
+        true -> looseWalk(rest, above, seen)
+        false -> looseWalk(looseChildren(e, i, rest), above, Map.set(seen, key, List.prepend((e, i), xs)))
+
+verify looseLarge
+    looseLarge(doubled(Core.Exprs.bvar(2), 5), 2, [], false, {Core.Exprs.key(1) => [(doubled(Core.Exprs.bvar(2), 5), 0)]}, Core.Exprs.key(1)) => true
+
+fn looseChildren(e: Expr, i: Int, rest: List<Tuple<Expr, Int>>) -> List<Tuple<Expr, Int>>
+    ? "The index shifts in a body alone."
+    match e
+        Expr.App(_, f, a) -> List.prepend((f, i), List.prepend((a, i), rest))
+        Expr.Lam(_, t, b) -> List.prepend((t, i), List.prepend((b, i + 1), rest))
+        Expr.Pi(_, t, b) -> List.prepend((t, i), List.prepend((b, i + 1), rest))
+        Expr.Let(_, _, t, v, b) -> List.prepend((t, i), List.prepend((v, i), List.prepend((b, i + 1), rest)))
+        Expr.Proj(_, _, _, x) -> List.prepend((x, i), rest)
+        _ -> rest
+
+verify looseChildren
+    looseChildren(Core.Exprs.letE(Core.Names.anon(), Core.Exprs.bvar(1), Core.Exprs.bvar(2), Core.Exprs.bvar(3)), 0, []) => [(Core.Exprs.bvar(1), 0), (Core.Exprs.bvar(2), 0), (Core.Exprs.bvar(3), 1)]
+
+fn looseAt(e: Expr, i: Int, above: Bool) -> Bool
+    ? "A small subtree, skipping one whose loose range rules out the index."
+    match Core.Exprs.within(e, i)
         true -> false
-        false -> match e
-            Expr.BVar(_, j) -> Core.Exprs.indexValue(j) >= off
-            Expr.App(_, f, a) -> Bool.or(looseFrom(f, off), looseFrom(a, off))
-            Expr.Lam(_, t, b) -> Bool.or(looseFrom(t, off), looseFrom(b, off + 1))
-            Expr.Pi(_, t, b) -> Bool.or(looseFrom(t, off), looseFrom(b, off + 1))
-            Expr.Let(_, _, t, v, b) -> Bool.or(looseFrom(t, off), Bool.or(looseFrom(v, off), looseFrom(b, off + 1)))
-            Expr.Proj(_, _, _, x) -> looseFrom(x, off)
-            _ -> false
+        false -> looseNode(e, i, above)
 
-verify looseFrom
-    looseFrom(Core.Exprs.bvar(2), 2) => true
-    looseFrom(Core.Exprs.bvar(1), 2) => false
+verify looseAt
+    looseAt(Core.Exprs.bvar(2), 2, false) => true
+    looseAt(Core.Exprs.bvar(1), 2, true) => false
+
+fn looseNode(e: Expr, i: Int, above: Bool) -> Bool
+    ? "A small node within range. At a variable the exact and lower bound tests differ."
+    match e
+        Expr.BVar(_, j) -> match above
+            true -> Core.Exprs.indexValue(j) >= i
+            false -> Core.Exprs.indexValue(j) == i
+        Expr.App(_, f, a) -> Bool.or(looseAt(f, i, above), looseAt(a, i, above))
+        Expr.Lam(_, t, b) -> Bool.or(looseAt(t, i, above), looseAt(b, i + 1, above))
+        Expr.Pi(_, t, b) -> Bool.or(looseAt(t, i, above), looseAt(b, i + 1, above))
+        Expr.Let(_, _, t, v, b) -> Bool.or(looseAt(t, i, above), Bool.or(looseAt(v, i, above), looseAt(b, i + 1, above)))
+        Expr.Proj(_, _, _, x) -> looseAt(x, i, above)
+        _ -> false
+
+verify looseNode
+    looseNode(Core.Exprs.bvar(2), 1, true) => true
+    looseNode(Core.Exprs.bvar(2), 1, false) => false
