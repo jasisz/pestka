@@ -11,7 +11,7 @@ module Decl
         "environment at its own place in the file, so that they can be"
         "checked apart; the verdict names the first failure in file order,"
         "as checking strictly in order would."
-    exposes [runsWithout, constNames, axiomNamed, placesOf, job2, jobCost, perDecl, costOf, preCost, readPrefix, posOf, Run, Job, Admitted, Chunk, Checked, Checking, Part, Facts, Plan, Pre, Task, Done, planned, planPart, checkingOf, partOf, runTask, preRead, taskOf, blockMissing, tally, laneEnded, noFacts, readSpot, said, failText, checkAll, checkPart, skippedAmong, checkParallel, checkHeld, admit, initialRun, admitAll, natPrefix, dealtCheck, dealtSubset, due, chunks, checkChunk, combine, jobChecks]
+    exposes [groupsFor, dropLate, runsWithout, constNames, axiomNamed, placesOf, job2, jobCost, perDecl, costOf, preCost, readPrefix, posOf, Run, Job, Admitted, Chunk, Checked, Checking, Part, Facts, Plan, Pre, Task, Done, planned, planPart, checkingOf, partOf, runTask, preRead, taskOf, blockMissing, tally, laneEnded, noFacts, readSpot, said, failText, checkAll, checkPart, skippedAmong, checkParallel, checkHeld, admit, initialRun, admitAll, natPrefix, dealtCheck, dealtSubset, due, chunks, checkChunk, combine, jobChecks]
     depends [Bytes, Core.Names, Core.Levels, Core.Exprs, Core.Decls, Core.Lazy, Core.Cache, Check.Shapes, Check.State, Check.Lits, Check.Tc, Check.NatOps, Check.IndAdd]
     effects [Console.error, Disk.readBytesAt, Time.unixMs]
 
@@ -132,7 +132,7 @@ verify due
     due(emptyAdmitted()) => []
 
 fn dropLate(jobs: List<Job>, limit: Int, acc: List<Job>) -> List<Job>
-    ? "Keeps the jobs before limit; jobs come newest first and go out oldest first."
+    ? "Keeps only positions before limit, preserving the order of the jobs."
     match jobs
         [] -> List.reverse(acc)
         [j, ..rest] -> match j.pos < limit
@@ -1100,7 +1100,7 @@ fn dealtCheck(p: Plan, workers: Int) -> Checking
     ? "Run the plan with the chunks dealt before checking."
     ! [Console.error, Disk.readBytesAt, Time.unixMs]
     w = Int.max(workers, 1)
-    checkingOf(p, runWorkers(deal(p.runs, w, 0, emptyGroups(w, []))))
+    checkingOf(p, runWorkers(groupsFor(p.runs, w)))
 
 verify dealtCheck
     List.len(dealtCheck(planned(admit([]), [], 1, Memory.Fast, false, false, false), 1).held) => 1
@@ -1546,7 +1546,7 @@ fn dealtSubset(p: Plan, workers: Int) -> Part
     ? "A subset with the same plan as the queued run."
     ! [Console.error, Disk.readBytesAt, Time.unixMs]
     w = Int.max(workers, 1)
-    partOf(p, runWorkers(deal(p.runs, w, 0, emptyGroups(w, []))))
+    partOf(p, runWorkers(groupsFor(p.runs, w)))
 
 verify dealtSubset
     dealtSubset(planPart(admit([]), [], [], 1, Memory.Fast, false), 1).unchecked => 0
@@ -1784,6 +1784,13 @@ decision CacheBudgetShared
     chosen = "TwiceOneWorkerShared"
     rejected = ["QuarterPerWorker", "OneWorkerEach"]
     impacts = [unitFor, orderFor]
+
+fn groupsFor(cs: List<Chunk>, w: Int) -> List<List<Chunk>>
+    ? "The fixed assignment of runs to w workers, also used with --dealt in Check.Queue."
+    deal(cs, w, 0, emptyGroups(w, []))
+
+verify groupsFor
+    groupsFor([], 2) => [[], []]
 
 fn emptyGroups(n: Int, acc: List<List<Chunk>>) -> List<List<Chunk>>
     ? "n empty groups."

@@ -8,8 +8,8 @@ module Main
         "checked instead: checked: <names> (subset; ...), 0; rejected and"
         "declined as before; index invalid: <why>, 2, which is no verdict on"
         "the file."
-    depends [Core.Names, Core.Exprs, Core.Decls, Check.State, Check.Decl, Check.NatOps, Check.Queue, Runs, Wait, Kompot, Export.Stream, Export.Tables, Export.Susz, Export.Pack]
-    effects [Args.get, Console.error, Console.print, Disk.readBytesAt, Disk.size, Disk.writeBytes, Disk.appendBytes, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.begin, Kompot.end]
+    depends [Core.Names, Core.Exprs, Core.Decls, Check.State, Check.Decl, Check.NatOps, Check.Queue, Runs, Work, Wait, Kompot, Export.Stream, Export.Tables, Export.Susz, Export.Pack]
+    effects [Args.get, Console.error, Console.print, Disk.readBytesAt, Disk.size, Disk.writeBytes, Disk.appendBytes, Time.unixMs, Runs.begin, Runs.take, Work.cancel, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.begin, Kompot.end]
 
 record Verdict
     code: Int
@@ -21,13 +21,13 @@ record Held
 
 fn main() -> Int
     ? "Reads the file, checks it and ends with the exit status. The input and what checking found are a local of main when it ends, so the process ends without freeing them (FactsHeldToExit)."
-    ! [Args.get, Console.error, Console.print, Disk.appendBytes, Disk.readBytesAt, Disk.size, Disk.writeBytes, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.begin, Kompot.end]
+    ! [Args.get, Console.error, Console.print, Disk.appendBytes, Disk.readBytesAt, Disk.size, Disk.writeBytes, Time.unixMs, Runs.begin, Runs.take, Work.cancel, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.begin, Kompot.end]
     h = ran(Args.get())
     h.verdict.code
 
 fn ran(args: List<String>) -> Held
     ? "pestka pack, or the check the arguments ask for, with what main holds to the end (FactsHeldToExit)."
-    ! [Console.error, Console.print, Disk.appendBytes, Disk.readBytesAt, Disk.size, Disk.writeBytes, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.begin, Kompot.end]
+    ! [Console.error, Console.print, Disk.appendBytes, Disk.readBytesAt, Disk.size, Disk.writeBytes, Time.unixMs, Runs.begin, Runs.take, Work.cancel, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.begin, Kompot.end]
     match args
         ["pack", ..rest] -> statusOnly(packArgs(rest))
         ["--nat-ops", ..rest] -> natOps(firstArg(rest), input(rest))
@@ -111,7 +111,7 @@ fn help() -> Int
     Console.print("  --drink K           skip declarations K carried from an earlier check by this build (see `susz kompot carry`); the result says how many (not with --brew, --only, --dealt, --ground)")
     Console.print("  --kompot-sample N   with --drink, how many carried declarations to check anyway (default 1%, at least 20; 0 for none)")
     Console.print("  --kompot-seed S     with --drink, the seed that picks the sample (default: from the clock; the seed used is printed)")
-    Console.print("  --help              this help; options for tests (--reorder-always, --show-placed, --dealt, --ground) are in docs/usage.md")
+    Console.print("  --help              this help; options for tests (--reorder-always, --show-placed, --dealt, --single-thread, --ground) are in docs/usage.md")
     0
 
 decision HeldByMain
@@ -169,7 +169,7 @@ verify hasOption
 
 fn checked(args: List<String>) -> Held
     ? "Reads and checks the file the arguments name, or with --only NAMES the declarations named; the verdict, with the input."
-    ! [Console.error, Console.print, Disk.appendBytes, Disk.readBytesAt, Disk.size, Disk.writeBytes, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.begin, Kompot.end]
+    ! [Console.error, Console.print, Disk.appendBytes, Disk.readBytesAt, Disk.size, Disk.writeBytes, Time.unixMs, Runs.begin, Runs.take, Work.cancel, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.begin, Kompot.end]
     k = kompotOf(args)
     match Bool.and(k.brew == "", k.drink == "")
         false -> kompotChecked(kompotless(args, []), k)
@@ -179,10 +179,10 @@ fn checked(args: List<String>) -> Held
 
 fn checkedWhole(args: List<String>) -> Held
     ? "Reads and checks the whole file; the verdict, with the input, both handed back for main to hold (FactsHeldToExit)."
-    ! [Console.error, Console.print, Disk.appendBytes, Disk.readBytesAt, Disk.size, Disk.writeBytes, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
+    ! [Console.error, Console.print, Disk.appendBytes, Disk.readBytesAt, Disk.size, Disk.writeBytes, Time.unixMs, Runs.begin, Runs.take, Work.cancel, Wait.poll]
     plain = withoutFlag(args, [])
     o = input(plain)
-    v = report(firstArg(plain), o, workersIn(plain), memoryIn(args), List.contains(args, "--reorder-always"), List.contains(args, "--show-placed"), List.contains(args, "--progress"), List.contains(args, "--dealt"))
+    v = report(firstArg(plain), o, checkWorkers(args, plain), memoryIn(args), List.contains(args, "--reorder-always"), List.contains(args, "--show-placed"), List.contains(args, "--progress"), List.contains(args, "--dealt"))
     Held(verdict = v, input = Option.Some(o))
 
 fn onlyOf(args: List<String>) -> Option<List<String>>
@@ -223,16 +223,16 @@ verify withoutOnly
 
 fn checkedPart(args: List<String>, names: List<String>) -> Held
     ? "A subset check of a Susz file with INDEX: the declarations named and what they need (SubsetAdmitsUnchecked in Check.Decl); the verdict, with the input."
-    ! [Console.error, Console.print, Disk.readBytesAt, Disk.size, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
+    ! [Console.error, Console.print, Disk.readBytesAt, Disk.size, Time.unixMs, Runs.begin, Runs.take, Work.cancel, Wait.poll]
     plain = withoutFlag(args, [])
     match plain
-        [path] -> partOf(path, names, 4, memoryIn(args), List.contains(args, "--dealt"), List.contains(args, "--progress"))
-        [path, n] -> partOf(path, names, workersOf(n), memoryIn(args), List.contains(args, "--dealt"), List.contains(args, "--progress"))
+        [path] -> partOf(path, names, checkWorkers(args, plain), memoryIn(args), List.contains(args, "--dealt"), List.contains(args, "--progress"))
+        [path, _] -> partOf(path, names, checkWorkers(args, plain), memoryIn(args), List.contains(args, "--dealt"), List.contains(args, "--progress"))
         _ -> statusOnly(declined("usage: pestka --only NAME[,NAME...] FILE.susz [WORKERS]; NAME may be Foo.* for every name under Foo"))
 
 fn partOf(path: String, names: List<String>, workers: Int, memory: Memory, dealt: Bool, say: Bool) -> Held
     ? "A subset check needs names, and a Susz file: only Susz has INDEX."
-    ! [Console.error, Console.print, Disk.readBytesAt, Disk.size, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
+    ! [Console.error, Console.print, Disk.readBytesAt, Disk.size, Time.unixMs, Runs.begin, Runs.take, Work.cancel, Wait.poll]
     match names
         [] -> statusOnly(declined("--only needs at least one name"))
         _ -> match Export.Susz.isSusz(path)
@@ -241,12 +241,12 @@ fn partOf(path: String, names: List<String>, workers: Int, memory: Memory, dealt
 
 fn partHeld(path: String, o: Outcome, names: List<String>, workers: Int, memory: Memory, dealt: Bool, say: Bool) -> Held
     ? "The subset verdict, with the part read, both handed back for main to hold (FactsHeldToExit)."
-    ! [Console.error, Console.print, Disk.readBytesAt, Disk.size, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
+    ! [Console.error, Console.print, Disk.readBytesAt, Disk.size, Time.unixMs, Runs.begin, Runs.take, Work.cancel, Wait.poll]
     Held(verdict = partReport(path, o, names, workers, memory, dealt, say), input = Option.Some(o))
 
 fn partReport(path: String, o: Outcome, names: List<String>, workers: Int, memory: Memory, dealt: Bool, say: Bool) -> Verdict
     ? "Prints the subset verdict: a file rejected or declined while reading is so here too; a bad INDEX ends the check as index invalid, status 2, no verdict on the file (Susz 1 spec, section 2)."
-    ! [Console.error, Console.print, Disk.readBytesAt, Disk.size, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
+    ! [Console.error, Console.print, Disk.readBytesAt, Disk.size, Time.unixMs, Runs.begin, Runs.take, Work.cancel, Wait.poll]
     match o
         Outcome.Rejected(why) -> Verdict(code = rejected(why), held = Option.None)
         Outcome.Declined(why) -> Verdict(code = declined(why), held = Option.None)
@@ -255,7 +255,7 @@ fn partReport(path: String, o: Outcome, names: List<String>, workers: Int, memor
 
 fn partSummary(path: String, p: Parsed, names: List<String>, workers: Int, memory: Memory, dealt: Bool, say: Bool) -> Verdict
     ? "What was read, then the targets checked; a target Pestka skips, unsafe or partial, declines the check."
-    ! [Console.error, Console.print, Disk.readBytesAt, Disk.size, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
+    ! [Console.error, Console.print, Disk.readBytesAt, Disk.size, Time.unixMs, Runs.begin, Runs.take, Work.cancel, Wait.poll]
     Console.print("subset: {List.len(p.targets)} declarations asked for; the first {List.len(p.decls)} declarations of the file read")
     match Check.Decl.skippedAmong(p.decls, p.targets, 0, [])
         [n, .._] -> Verdict(code = declined("{Core.Names.render(n)} is unsafe or partial, which Pestka does not check"), held = Option.None)
@@ -343,10 +343,10 @@ verify memoryIn
     memoryIn(["--ground", "f"]) => Memory.LowGround
 
 fn withoutFlag(args: List<String>, acc: List<String>) -> List<String>
-    ? "The arguments without the flags --low-memory, --high-memory, --no-carry, --ground, --reorder-always, --show-placed, --progress and --dealt, in their order."
+    ? "The arguments without the flags --low-memory, --high-memory, --no-carry, --ground, --reorder-always, --show-placed, --progress, --single-thread and --dealt, in their order."
     match args
         [] -> List.reverse(acc)
-        [a, ..rest] -> match Bool.or(Bool.or(Bool.or(a == "--low-memory", a == "--high-memory"), Bool.or(a == "--no-carry", a == "--ground")), Bool.or(Bool.or(a == "--reorder-always", a == "--show-placed"), Bool.or(a == "--progress", a == "--dealt")))
+        [a, ..rest] -> match Bool.or(Bool.or(Bool.or(a == "--low-memory", a == "--high-memory"), Bool.or(a == "--no-carry", a == "--ground")), Bool.or(Bool.or(a == "--reorder-always", a == "--show-placed"), Bool.or(a == "--progress", Bool.or(a == "--dealt", a == "--single-thread"))))
             true -> withoutFlag(rest, acc)
             false -> withoutFlag(rest, List.prepend(a, acc))
 
@@ -411,6 +411,16 @@ fn readPacked(path: String, workers: Int, o: Outcome) -> Outcome
         Outcome.Read(_) -> o
         _ -> Export.Stream.readFile(path, workers)
 
+fn checkWorkers(args: List<String>, plain: List<String>) -> Int
+    ? "The wasm launcher runs the checker on its own thread. The requested count still applies to parsing."
+    match List.contains(args, "--single-thread")
+        true -> 1
+        false -> workersIn(plain)
+
+verify checkWorkers
+    checkWorkers(["--single-thread", "f", "4"], ["f", "4"]) => 1
+    checkWorkers(["--dealt", "f", "4"], ["f", "4"]) => 4
+
 fn workersIn(args: List<String>) -> Int
     ? "The workers the arguments ask for; four by default."
     match args
@@ -434,7 +444,7 @@ verify workersOf
 
 fn report(path: String, o: Outcome, workers: Int, memory: Memory, always: Bool, show: Bool, say: Bool, dealt: Bool) -> Verdict
     ? "Prints the verdict; always, from --reorder-always, a tool for tests, checks out of file order on any file the reader allows it on (CheckedByNamespace)."
-    ! [Console.error, Console.print, Disk.readBytesAt, Disk.size, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
+    ! [Console.error, Console.print, Disk.readBytesAt, Disk.size, Time.unixMs, Runs.begin, Runs.take, Work.cancel, Wait.poll]
     match o
         Outcome.Rejected(why) -> Verdict(code = rejected(why), held = Option.None)
         Outcome.Declined(why) -> Verdict(code = declined(why), held = Option.None)
@@ -443,7 +453,7 @@ fn report(path: String, o: Outcome, workers: Int, memory: Memory, always: Bool, 
 
 fn summary(path: String, p: Parsed, workers: Int, memory: Memory, always: Bool, show: Bool, say: Bool, dealt: Bool) -> Verdict
     ? "Counts of what the file defines, then the checking verdict, with what checking found. show, from --show-placed, a tool for tests, also prints whether the reader found every declaration naming only constants placed before it (NamesPlacedWhereRead), which decides whether checking may leave file order."
-    ! [Console.error, Console.print, Disk.readBytesAt, Disk.size, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
+    ! [Console.error, Console.print, Disk.readBytesAt, Disk.size, Time.unixMs, Runs.begin, Runs.take, Work.cancel, Wait.poll]
     Console.print("constants {p.constants}, declarations {List.len(p.decls)}, names {p.names}, levels {p.levels}, expressions {p.exprs}")
     shown(show, p.allPlaced)
     plan = Check.Decl.planned(admitted(path, p.decls, p.decls), p.decls, workers, memory, p.allPlaced, always, say)
@@ -597,7 +607,7 @@ verify kompotless
 
 fn kompotChecked(args: List<String>, k: Kom) -> Held
     ? "The whole file checked with --brew or --drink (KompotOptions), or why it is not."
-    ! [Console.error, Console.print, Disk.appendBytes, Disk.readBytesAt, Disk.size, Disk.writeBytes, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.begin, Kompot.end]
+    ! [Console.error, Console.print, Disk.appendBytes, Disk.readBytesAt, Disk.size, Disk.writeBytes, Time.unixMs, Runs.begin, Runs.take, Work.cancel, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.begin, Kompot.end]
     plain = withoutFlag(args, [])
     match k.bad == ""
         false -> statusOnly(declined(k.bad))
@@ -607,12 +617,12 @@ fn kompotChecked(args: List<String>, k: Kom) -> Held
 
 fn kompotBegun(pinned: Result<String, String>, rest: List<String>, args: List<String>, k: Kom) -> Held
     ? "The file read and checked with Kompot once the executable and the file are pinned (Kompot rule 1: Kompot.begin before anything is read), or a decline saying why they could not be. From then on the file is read only by the path begin gave, the pinned file itself (PinnedFileRead), the signature too."
-    ! [Console.error, Console.print, Disk.appendBytes, Disk.readBytesAt, Disk.size, Disk.writeBytes, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.end]
+    ! [Console.error, Console.print, Disk.appendBytes, Disk.readBytesAt, Disk.size, Disk.writeBytes, Time.unixMs, Runs.begin, Runs.take, Work.cancel, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.end]
     match pinned
         Result.Err(e) -> statusOnly(declined("kompot: {e}"))
         Result.Ok(read) -> match Export.Susz.isSusz(read)
             false -> statusOnly(declined("--brew and --drink need a Susz file: a Kompot file is bound to one"))
-            true -> kompotRead(input(List.prepend(read, rest)), read, workersIn(List.prepend(read, rest)), memoryIn(args), List.contains(args, "--reorder-always"), List.contains(args, "--progress"), k)
+            true -> kompotRead(input(List.prepend(read, rest)), read, checkWorkers(args, List.prepend(read, rest)), memoryIn(args), List.contains(args, "--reorder-always"), List.contains(args, "--progress"), k)
 
 decision PinnedFileRead
     date = "2026-12-06"
@@ -645,14 +655,14 @@ verify firstArg
 
 fn kompotRead(o: Outcome, path: String, workers: Int, memory: Memory, always: Bool, say: Bool, k: Kom) -> Held
     ? "The file read, then brewed or drunk; a file that is not read is reported as a plain run reports it."
-    ! [Console.error, Console.print, Disk.readBytesAt, Disk.size, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.end]
+    ! [Console.error, Console.print, Disk.readBytesAt, Disk.size, Time.unixMs, Runs.begin, Runs.take, Work.cancel, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.end]
     match o
         Outcome.Read(t) -> Held(verdict = kompotSummary(t, path, workers, memory, always, say, k), input = Option.Some(o))
         _ -> Held(verdict = report(path, o, workers, memory, always, false, say, false), input = Option.Some(o))
 
 fn kompotSummary(p: Parsed, path: String, workers: Int, memory: Memory, always: Bool, say: Bool, k: Kom) -> Verdict
     ? "Counts of what the file defines, then the check with Kompot."
-    ! [Console.error, Console.print, Disk.readBytesAt, Disk.size, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.end]
+    ! [Console.error, Console.print, Disk.readBytesAt, Disk.size, Time.unixMs, Runs.begin, Runs.take, Work.cancel, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.end]
     Console.print("constants {p.constants}, declarations {List.len(p.decls)}, names {p.names}, levels {p.levels}, expressions {p.exprs}")
     t = constTable(p.decls, 0, 0, {}, [], [], [])
     plan = Check.Decl.planned(admitted(path, p.decls, p.decls), p.decls, workers, memory, p.allPlaced, always, say)
@@ -737,7 +747,7 @@ verify producerSettings
 
 fn brewed(p: Parsed, path: String, workers: Int, settings: String, plan: Check.Decl.Plan, k: Kom, t: Consts) -> Verdict
     ? "The file checked with --brew, then the Kompot file written, unless the check failed for Kompot's sake (DeclarationsAlone in Check.Decl) or the files pinned changed (Kompot rule 1: a decline, nothing written)."
-    ! [Console.error, Console.print, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.brew, Kompot.end]
+    ! [Console.error, Console.print, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Work.cancel, Wait.poll, Kompot.brew, Kompot.end]
     c = Check.Queue.checkKompot(plan, workers, p.allPlaced, 1, {}, {}, t.ids)
     match Kompot.end()
         Result.Err(e) -> Verdict(code = pinsBroken(e), held = Option.Some(c))
@@ -888,7 +898,7 @@ verify checkedWhenAdmitted
 
 fn drunk(plan: Check.Decl.Plan, placed: Bool, workers: Int, k: Kom, t: Consts, r: Result<List<List<Int>>, String>) -> Verdict
     ? "The file checked with a carried Kompot file: the carried declarations skipped but the sample, checked with its trap; or a decline when the file cannot be used (Kompot 7.2)."
-    ! [Console.error, Console.print, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.carriedFrom, Kompot.end]
+    ! [Console.error, Console.print, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Work.cancel, Wait.poll, Kompot.carriedFrom, Kompot.end]
     match r
         Result.Err(e) -> Verdict(code = declined("kompot: {e}"), held = Option.None)
         Result.Ok(ls) -> match ls
@@ -897,7 +907,7 @@ fn drunk(plan: Check.Decl.Plan, placed: Bool, workers: Int, k: Kom, t: Consts, r
 
 fn drunkWith(plan: Check.Decl.Plan, placed: Bool, workers: Int, k: Kom, skip: Map<Int, Bool>, traps: Map<Int, List<Tuple<Name, Int>>>) -> Verdict
     ? "The check with the carried declarations skipped and the sample trapped; accepted (N checked, M carried from <hash>), never a bare accepted; a decline when the files pinned changed (Kompot rule 1)."
-    ! [Console.error, Console.print, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll, Kompot.carriedFrom, Kompot.end]
+    ! [Console.error, Console.print, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Work.cancel, Wait.poll, Kompot.carriedFrom, Kompot.end]
     c = Check.Queue.checkKompot(plan, workers, placed, 2, skip, traps, {})
     match Kompot.end()
         Result.Err(e) -> Verdict(code = pinsBroken(e), held = Option.Some(c))

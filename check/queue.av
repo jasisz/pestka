@@ -6,11 +6,11 @@ module Queue
         "worker with the facts it found. Main reads the proof blocks a run"
         "needs before handing it out, and the blocks a stopped job wants,"
         "and says what progress there is to say; a worker's run is pure."
-        "One worker, or --dealt, checks as Check.Decl does, runs dealt"
-        "before checking."
+        "One worker checks locally. With --dealt the queue starts with"
+        "the runs already assigned to workers."
     exposes [checkHeld, checkPart, checkKompot]
     depends [Bytes, Runs, Work, Wait, Core.Names, Core.Decls, Core.Lazy, Check.State, Check.Decl]
-    effects [Console.error, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
+    effects [Console.error, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Work.cancel, Wait.poll]
 
 decision RunsQueued
     date = "2026-11-24"
@@ -38,42 +38,70 @@ decision RunsQueued
 
 
 fn checkHeld(p: Check.Decl.Plan, workers: Int, placed: Bool, dealt: Bool) -> Check.Decl.Checking
-    ? "Check.Decl.checkHeld with the runs taken from a queue when more than one worker checks and --dealt is not given (RunsQueued)."
-    ! [Console.error, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
-    match Bool.or(workers <= 1, dealt)
+    ? "Check.Decl.checkHeld with the runs taken from a queue when more than one worker checks (RunsQueued, FixedRunsCanStop)."
+    ! [Console.error, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Work.cancel, Wait.poll]
+    match workers <= 1
         true -> Check.Decl.dealtCheck(p, workers)
-        false -> queuedPlan(p, workers, placed)
+        false -> queuedPlan(p, workers, placed, dealt)
 
 fn checkKompot(p: Check.Decl.Plan, workers: Int, placed: Bool, mode: Int, skip: Map<Int, Bool>, traps: Map<Int, List<Tuple<Name, Int>>>, ids: Map<Name, Int>) -> Check.Decl.Checking
     ? "A check with Kompot on, always from the queue, on one worker too (DeclarationsAlone in Check.Decl): mode 1 --brew, 2 --drink; the declarations at the positions skip holds, carried, are not checked, and those traps holds are checked with their trap (KompotInTheEnvironment in Check.State); with --brew ids numbers the constants for the traces (TracesPackedWhenAccepted). The building's failure, if any, is held first beside the workers' answers, so that main can name the declaration that failed."
-    ! [Console.error, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
+    ! [Console.error, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Work.cancel, Wait.poll]
     env = Check.State.envKompotSet(p.admitted.run.env, mode, traps, ids)
     c = Check.Decl.checkingOf(p, queued(env, Check.Decl.runsWithout(p.runs, skip, []), Int.max(workers, 1), placed, p.lits))
     Check.Decl.Checking.update(c, held = List.prepend(Check.Decl.tally(p.admitted.failure, p.admitted.at, 0), c.held))
 
-fn queuedPlan(p: Check.Decl.Plan, w: Int, placed: Bool) -> Check.Decl.Checking
+fn queuedPlan(p: Check.Decl.Plan, w: Int, placed: Bool, dealt: Bool) -> Check.Decl.Checking
     ? "A planned check on w workers taken from the queue."
-    ! [Console.error, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
-    Check.Decl.checkingOf(p, queued(p.admitted.run.env, p.runs, w, placed, p.lits))
+    ! [Console.error, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Work.cancel, Wait.poll]
+    Check.Decl.checkingOf(p, scheduledRuns(p, w, placed, dealt))
 
 fn checkPart(p: Check.Decl.Plan, workers: Int, placed: Bool, dealt: Bool) -> Check.Decl.Part
-    ? "Check.Decl.checkPart with the runs taken from a queue when more than one worker checks and --dealt is not given (RunsQueued)."
-    ! [Console.error, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
-    match Bool.or(workers <= 1, dealt)
+    ? "Check.Decl.checkPart with the runs taken from a queue when more than one worker checks (RunsQueued, FixedRunsCanStop)."
+    ! [Console.error, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Work.cancel, Wait.poll]
+    match workers <= 1
         true -> Check.Decl.dealtSubset(p, workers)
-        false -> queuedPart(p, workers, placed)
+        false -> queuedPart(p, workers, placed, dealt)
 
-fn queuedPart(p: Check.Decl.Plan, w: Int, placed: Bool) -> Check.Decl.Part
+fn queuedPart(p: Check.Decl.Plan, w: Int, placed: Bool, dealt: Bool) -> Check.Decl.Part
     ? "A planned subset check on w workers taken from the queue."
-    ! [Console.error, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
-    Check.Decl.partOf(p, queued(p.admitted.run.env, p.runs, w, placed, p.lits))
+    ! [Console.error, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Work.cancel, Wait.poll]
+    Check.Decl.partOf(p, scheduledRuns(p, w, placed, dealt))
 
+
+decision FixedRunsCanStop
+    date = "2026-12-22"
+    reason =
+        "The independent product used by --dealt waits for every answer."
+        "Give each worker its fixed runs through the same queue instead."
+        "Keep the rest on that worker until a failure, when the usual cut"
+        "applies. The single-threaded wasm host checks locally to avoid"
+        "copying the whole environment into each job."
+    chosen = "FixedRunsCanStop"
+    rejected = ["JoinFixedWorkers"]
+    impacts = [scheduledRuns, startGroups, given, ranOut, beforeFailure]
+
+fn scheduledRuns(p: Check.Decl.Plan, w: Int, placed: Bool, dealt: Bool) -> List<Check.Decl.Checked>
+    ? "Assign runs before checking with --dealt, otherwise as workers become free."
+    ! [Console.error, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Work.cancel, Wait.poll]
+    match dealt
+        false -> queued(p.admitted.run.env, p.runs, w, placed, p.lits)
+        true -> waited(startGroups(Queue.update(emptyQueue(), fixed = true, env = p.admitted.run.env, start = Time.unixMs(), template = templateOf(p.runs), placed = placed, lits = p.lits), Check.Decl.groupsFor(p.runs, w), 0))
+
+fn startGroups(q: Queue, groups: List<List<Check.Decl.Chunk>>, k: Int) -> Queue
+    ? "Each worker with its own runs. No worker starts an empty job."
+    ! [Console.error, Disk.readBytesAt, Time.unixMs, Runs.begin]
+    match groups
+        [] -> q
+        [[], ..rest] -> startGroups(q, rest, k + 1)
+        [g, ..rest] -> startGroups(given(idled(q, k, Check.Decl.noFacts(), {}), k, Next(limits = q.template, jobs = latered(jobsOf(g, []), []))), rest, k + 1)
 
 record Next
     limits: Limits
     jobs: List<Check.Decl.Pre>
 
 record Queue
+    fixed: Bool
     env: Env
     ahead: List<Check.Decl.Job>
     left: Int
@@ -178,7 +206,7 @@ decision QuantaOfWork
 
 fn queued(env: Env, runs: List<Check.Decl.Chunk>, w: Int, placed: Bool, lits: Int) -> List<Check.Decl.Checked>
     ? "The runs on w workers, as jobs of a quantum of work each (QuantaOfWork); placed says whether every declaration names only constants placed before it, so that facts may go back in the file past the literal prefix, which ends at lits (FactsOnlyForward, LiteralPrefix in Check.Decl)."
-    ! [Console.error, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
+    ! [Console.error, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Work.cancel, Wait.poll]
     jobs = jobsOf(runs, [])
     q = Queue.update(emptyQueue(), env = env, ahead = jobs, left = Check.Decl.costOf(jobs, 0), template = templateOf(runs), share = 2 * Int.max(w, 1), start = Time.unixMs(), say = sayOf(runs), since = sinceOf(runs), placed = placed, lits = lits)
     waited(opened(q, 0, w))
@@ -186,7 +214,7 @@ fn queued(env: Env, runs: List<Check.Decl.Chunk>, w: Int, placed: Bool, lits: In
 fn emptyQueue() -> Queue
     ? "A queue with nothing to do, for examples."
     none: Map<Int, Wait.Item> = {}
-    Queue(env = Check.State.envEmpty(), ahead = [], left = 0, template = Check.State.limitsOf(1, Memory.Fast), share = 2, made = 0, spills = [], pending = none, busy = {}, began = {}, most = {}, idle = [], start = 0, waits = 0, handled = 0, workMs = 0, wsum = 0, csum = 0, best = Option.None, at = 0, count = 0, lanes = [], say = false, since = 0, owns = [], placed = false, lits = -1, reach = {}, traces = [])
+    Queue(fixed = false, env = Check.State.envEmpty(), ahead = [], left = 0, template = Check.State.limitsOf(1, Memory.Fast), share = 2, made = 0, spills = [], pending = none, busy = {}, began = {}, most = {}, idle = [], start = 0, waits = 0, handled = 0, workMs = 0, wsum = 0, csum = 0, best = Option.None, at = 0, count = 0, lanes = [], say = false, since = 0, owns = [], placed = false, lits = -1, reach = {}, traces = [])
 
 verify emptyQueue
     emptyQueue().count => 0
@@ -513,7 +541,7 @@ fn given(q: Queue, s: Int, n: Next) -> Queue
     most = mostOf(Option.withDefault(Map.get(q.most, s), 1), q.count)
     l = Limits.update(n.limits, worker = s + 1, run = q.made + 1)
     jobs = readFor(q, n.jobs, quantum, most)
-    q2 = Queue.update(q, idle = idleWithout(q.idle, s, []), made = q.made + 1, began = Map.set(q.began, s, Time.unixMs()), most = Map.set(q.most, s, 2 * most), owns = ownsWith(q.owns, Own(worker = s, jobs = jobs, keep = List.len(jobs), from = readTo(jobs, 0)), []), reach = Map.set(q.reach, s, reachKept(keeps, Option.withDefault(Map.get(q.reach, s), -1))))
+    q2 = Queue.update(q, idle = idleWithout(q.idle, s, []), made = q.made + 1, began = Map.set(q.began, s, Time.unixMs()), most = Map.set(q.most, s, 2 * most), owns = ownsWith(q.owns, Own(worker = s, jobs = jobs, keep = List.len(jobs), from = heldUntil(q.fixed, jobs)), []), reach = Map.set(q.reach, s, reachKept(keeps, Option.withDefault(Map.get(q.reach, s), -1))))
     launched(q2, s, Check.Decl.taskOf(q2.env, held, jobs, l, kept, q2.best, q2.at, budgetOf(quantum, most), countOf(quantum, most)), l, jobs, quantum)
 
 decision FactsOnlyForward
@@ -619,6 +647,16 @@ verify mostOf
     mostOf(1, 0) => 1
     mostOf(1099511627776, 5000) => 5000
     mostOf(8, 5000) => 8
+
+fn heldUntil(fixed: Bool, jobs: List<Check.Decl.Pre>) -> Int
+    ? "A fixed worker keeps its whole assignment. Otherwise the unread tail can go to another worker."
+    match fixed
+        true -> List.len(jobs)
+        false -> readTo(jobs, 0)
+
+verify heldUntil
+    heldUntil(true, [Check.Decl.Pre.Later(Check.Decl.job2("a", 0))]) => 1
+    heldUntil(false, [Check.Decl.Pre.Later(Check.Decl.job2("a", 0))]) => 0
 
 fn readTo(jobs: List<Check.Decl.Pre>, n: Int) -> Int
     ? "Where the first job whose block main has not read lies among jobs: a job hands back there and checks nothing from it on (RestTakenFromLongJobs)."
@@ -733,7 +771,7 @@ verify failedAll
 
 fn waited(q: Queue) -> List<Check.Decl.Checked>
     ? "Waits for jobs to end and takes them, until none is in flight; then what all of them found, and each worker's facts held (FactsHeldToExit)."
-    ! [Console.error, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
+    ! [Console.error, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Work.cancel, Wait.poll]
     match Map.len(q.pending) == 0
         true -> List.prepend(Check.Decl.Checked.update(Check.Decl.tally(q.best, q.at, q.count), traces = q.traces), lanesHeld(q.idle, q.lanes))
         false -> answered(q, Time.unixMs(), Wait.poll(q.pending, timeoutOf(q, Time.unixMs())))
@@ -788,10 +826,100 @@ verify lanesHeld
 
 fn answered(q: Queue, t0: Int, r: Result<List<Int>, String>) -> List<Check.Decl.Checked>
     ? "The workers whose jobs are ready taken, the wait counted as main's waiting; a wait that fails declines the check."
-    ! [Console.error, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Wait.poll]
+    ! [Console.error, Disk.readBytesAt, Time.unixMs, Runs.begin, Runs.take, Work.cancel, Wait.poll]
     match r
-        Result.Ok(ks) -> waited(dispatched(takenAll(Queue.update(q, waits = q.waits + Int.max(Time.unixMs() - t0, 0)), ks)))
+        Result.Ok(ks) -> waited(dispatched(beforeFailure(q.best, q.at, takenAll(Queue.update(q, waits = q.waits + Int.max(Time.unixMs() - t0, 0)), ks))))
         Result.Err(e) -> List.prepend(Check.Decl.tally(Option.Some(Fail.Decline("cannot wait for the workers: {e}")), -1, q.count), q.lanes)
+
+decision WaitOnlyForEarlierDeclarations
+    date = "2026-12-22"
+    reason =
+        "A later theorem can loop reducing a definition that has just"
+        "failed. Once a failure is known, only earlier declarations can"
+        "change the verdict. Cut the queue after taking the ready answers,"
+        "each time the earliest failure moves. The jobs of a worker need"
+        "not be in file order. If any of them can loop past the failure,"
+        "cancel the run and hand back just its earlier declarations, up to"
+        "what it still owns. No answer or trace was taken for that run."
+        "Work.cancel stops queued jobs. In native Aver a running body can"
+        "continue until process exit, so never wait for its answer."
+    chosen = "WaitOnlyForEarlierDeclarations"
+    rejected = ["WaitForEveryWorker", "FirstAnswerWins", "LookAtFirstPositionOnly"]
+    impacts = [answered, beforeFailure, cutRuns, earlier, came]
+
+fn beforeFailure(old: Option<Fail>, at: Int, q: Queue) -> Queue
+    ? "When the first failure moves, keep only the work before it, including work handed back or taken from a running job."
+    ! [Work.cancel]
+    match q.best
+        Option.None -> q
+        Option.Some -> match Bool.and(old != Option.None, q.at == at)
+            true -> q
+            false -> cutRuns(Queue.update(q, fixed = false, ahead = [], left = 0, spills = []), q.owns, q.spills, q.ahead)
+
+fn cutRuns(q: Queue, os: List<Own>, spills: List<Next>, ahead: List<Check.Decl.Job>) -> Queue
+    ? "Leave wholly earlier runs alone. A mixed run gives back only the earlier declarations it still owns, with fresh facts."
+    ! [Work.cancel]
+    match os
+        [] -> cutWaiting(q, spills, ahead)
+        [o, ..rest] -> match q.at <= 0
+            true -> cutRuns(withdrawn(q, o.worker), rest, spills, ahead)
+            false -> cutRuns(keepEarlier(q, o, earlier(List.take(o.jobs, o.keep), q.at, [])), rest, spills, ahead)
+
+verify cutRuns
+    cutRuns(Queue.update(emptyQueue(), at = 3), [Own(worker = 0, jobs = latered([Check.Decl.job2("a", 5), Check.Decl.job2("a", 1), Check.Decl.job2("a", 0)], []), keep = 2, from = 2)], [], []).spills => [Next(limits = emptyQueue().template, jobs = [Check.Decl.Pre.Later(Check.Decl.job2("a", 1))])]
+    cutRuns(Queue.update(emptyQueue(), at = 3), [Own(worker = 0, jobs = latered([Check.Decl.job2("a", 1)], []), keep = 1, from = 1)], [], []).spills => []
+
+fn keepEarlier(q: Queue, o: Own, js: List<Check.Decl.Pre>) -> Queue
+    ? "When o can reach a later declaration, withdraw it and put the earlier ones back."
+    ! [Work.cancel]
+    match List.len(js) == o.keep
+        true -> q
+        false -> handedBack(withdrawn(q, o.worker), q.template, js)
+
+fn withdrawn(q: Queue, k: Int) -> Queue
+    ? "Worker k starts fresh. Its old job can no longer answer or give work back."
+    ! [Work.cancel]
+    cancel(Map.get(q.pending, k))
+    free = Queue.update(q, pending = Map.remove(q.pending, k), busy = Map.remove(q.busy, k), owns = ownsWithout(q.owns, k, []))
+    idled(free, k, Check.Decl.noFacts(), {})
+
+fn cancel(item: Option<Wait.Item>) -> Unit
+    ? "Withdraw a run from the runtime, without taking its answer."
+    ! [Work.cancel]
+    match item
+        Option.Some(Wait.Item.Job(j)) -> Work.cancel(j)
+        _ -> Unit
+
+fn cutWaiting(q: Queue, spills: List<Next>, ahead: List<Check.Decl.Job>) -> Queue
+    ? "The rests and the declarations not handed out yet, only those before the failure."
+    match q.at <= 0
+        true -> q
+        false -> match spills
+            [] -> withEarlier(q, Check.Decl.dropLate(ahead, q.at, []))
+            [n, ..rest] -> cutWaiting(handedBack(q, n.limits, earlier(n.jobs, q.at, [])), rest, ahead)
+
+verify cutWaiting
+    cutWaiting(Queue.update(emptyQueue(), at = 1), [], [Check.Decl.job2("a", 1)]).ahead => []
+    List.len(cutWaiting(Queue.update(emptyQueue(), at = 1), [], [Check.Decl.job2("a", 0)]).ahead) => 1
+    cutWaiting(Queue.update(emptyQueue(), at = 1), [Next(limits = emptyQueue().template, jobs = latered([Check.Decl.job2("a", 2), Check.Decl.job2("a", 0)], []))], []).spills => [Next(limits = emptyQueue().template, jobs = [Check.Decl.Pre.Later(Check.Decl.job2("a", 0))])]
+
+fn withEarlier(q: Queue, jobs: List<Check.Decl.Job>) -> Queue
+    ? "Use the cost of the remaining declarations for the next portion."
+    Queue.update(q, ahead = jobs, left = Check.Decl.costOf(jobs, 0))
+
+verify withEarlier
+    withEarlier(emptyQueue(), []).left => 0
+
+fn earlier(js: List<Check.Decl.Pre>, at: Int, acc: List<Check.Decl.Pre>) -> List<Check.Decl.Pre>
+    ? "All positions strictly before at, wherever they lie in the run."
+    match js
+        [] -> List.reverse(acc)
+        [p, ..rest] -> match Check.Decl.posOf(p) < at
+            true -> earlier(rest, at, List.prepend(p, acc))
+            false -> earlier(rest, at, acc)
+
+verify earlier
+    earlier([Check.Decl.Pre.Later(Check.Decl.job2("b", 6)), Check.Decl.Pre.Read(Check.Decl.job2("a", 2)), Check.Decl.Pre.Later(Check.Decl.job2("c", 5))], 5, []) => [Check.Decl.Pre.Read(Check.Decl.job2("a", 2))]
 
 fn takenAll(q: Queue, ks: List<Int>) -> Queue
     ? "Each ready worker's job taken."
@@ -825,7 +953,9 @@ fn came(q: Queue, k: Int, d0: Check.Decl.Done) -> Queue
     reach = reachAfter(Option.withDefault(Map.get(q.reach, k), -1), ownJobs(own), firstPos(d0.left))
     q2 = Queue.update(earliest(q, l, d.fail, d.at), traces = onTraces(d0.traces, q.traces), reach = Map.set(q.reach, k, reach), count = q.count + d.count, busy = Map.remove(q.busy, k), owns = ownsWithout(q.owns, k, []), workMs = q.workMs + Int.max(Time.unixMs() - Option.withDefault(Map.get(q.began, k), Time.unixMs()), 0), wsum = q.wsum + d.work, csum = q.csum + d.cost)
     match d.wants
-        Option.Some(w) -> wanted(q2, k, l, w, Check.Decl.readSpot(w), d)
+        Option.Some(w) -> match Bool.and(q2.best != Option.None, firstPos(d.left) >= q2.at)
+            true -> ranOut(q2, k, l, d)
+            false -> wanted(q2, k, l, w, Check.Decl.readSpot(w), d)
         Option.None -> ranOut(q2, k, l, d)
 
 fn onTraces(xs: List<KTrace>, acc: List<KTrace>) -> List<KTrace>
@@ -874,9 +1004,11 @@ fn twice(l: Limits, k: Int, n: Int) -> Unit
 
 fn ranOut(q: Queue, k: Int, l: Limits, d: Check.Decl.Done) -> Queue
     ? "A job done, said when asked; its rest goes back first, and worker k waits for work."
-    ! [Console.error, Time.unixMs]
+    ! [Console.error, Disk.readBytesAt, Time.unixMs, Runs.begin]
     Check.Decl.said(l, "job {l.run} done by worker {k + 1}: {d.count} declarations, work {d.work}, {List.len(d.left)} handed back")
-    idled(handedBack(q, l, d.left), k, d.kept, d.held)
+    match Bool.and(q.fixed, q.best == Option.None)
+        true -> resumed(q, k, l, d)
+        false -> idled(handedBack(q, l, d.left), k, d.kept, d.held)
 
 fn handedBack(q: Queue, l: Limits, left: List<Check.Decl.Pre>) -> Queue
     ? "A rest handed back, put first."
@@ -895,7 +1027,7 @@ fn wanted(q: Queue, k: Int, l: Limits, w: Spot, r: Result<Bytes, Fail>, d: Check
         Result.Err(e) -> resumed(q, k, l, Check.Decl.blockMissing(d, e))
 
 fn resumed(q: Queue, k: Int, l: Limits, d: Check.Decl.Done) -> Queue
-    ? "The rest of a job begun again after its job was declined."
+    ? "The rest kept on the same worker after a missing block or in a fixed assignment."
     ! [Console.error, Disk.readBytesAt, Time.unixMs, Runs.begin]
     q2 = earliest(q, l, d.fail, d.at)
     match d.left
