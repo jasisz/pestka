@@ -909,7 +909,7 @@ fn spineRetry(r: Result<RE, Fail>, c: NatCtx, e: Expr) -> Result<RE, Fail>
     ? "Done, or a job handed up worked out here and the spine checked again (OneDeepJob)."
     match r
         Result.Ok(re) -> Result.Ok(typeLevel(re, 0))
-        Result.Err(Fail.Deep(j, st)) -> Result.Ok(typeAgain(spineChecked(jobDone(j, restored(st, c, 0))?, e)?))
+        Result.Err(Fail.Deep(j, st)) -> Result.Ok(typeAgain(spineChecked(resumed(j, st, c)?, e)?))
         Result.Err(Fail.Reject(m)) -> Result.Err(Fail.Reject(m))
         Result.Err(Fail.Decline(m)) -> Result.Err(Fail.Decline(m))
         Result.Err(Fail.Wants(w, st)) -> Result.Err(Fail.Wants(w, st))
@@ -1903,7 +1903,7 @@ fn majorOuter(r: Result<RE, Fail>, c: NatCtx, e: Expr) -> Result<RE, Fail>
     ? "The outermost level: done, or a job handed up from too deep worked out here and e tried again (DeepMajorsResumed, OneDeepJob)."
     match r
         Result.Ok(re) -> Result.Ok(evalLevel(re, 0, false))
-        Result.Err(Fail.Deep(j, st)) -> Result.Ok(majorAgain(majorDeeper(jobDone(j, restored(st, c, 0))?, e)?))
+        Result.Err(Fail.Deep(j, st)) -> Result.Ok(majorAgain(majorDeeper(resumed(j, st, c)?, e)?))
         Result.Err(Fail.Reject(m)) -> Result.Err(Fail.Reject(m))
         Result.Err(Fail.Decline(m)) -> Result.Err(Fail.Decline(m))
         Result.Err(Fail.Wants(w, st)) -> Result.Err(Fail.Wants(w, st))
@@ -1955,6 +1955,31 @@ fn jobDone(j: Job, st: St) -> Result<St, Fail>
 
 verify jobDone
     heldOf(Result.withDefault(jobDone(Job.Whnf(Core.Exprs.natLit(1)), Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)), Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)), 0, Core.Exprs.natLit(1)) => Option.Some(Core.Exprs.natLit(1))
+
+fn resumed(j: Job, st: St, c: NatCtx) -> Result<St, Fail>
+    ? "A job handed up, worked out at the outermost level with the binders that were open where it was handed up still counted open (HandedUpVarsStayOpen); then what was opened below is set back as c has it. The kinds are read before the state is passed on, so that the maps it holds keep one owner."
+    d = NatCtx(kinds = st.kinds, kindCounts = st.kindCounts, kindsOpen = st.kindsOpen, open = c.open, opened = c.opened, eager = c.eager, fuel = c.fuel, evaluating = c.evaluating)
+    r = jobDone(j, restored(st, d, 0))?
+    Result.Ok(restored(r, c, 0))
+
+verify resumed
+    Result.withDefault(resumed(Job.Whnf(Core.Exprs.natLit(1)), Check.State.namesAt(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), Core.Names.anon(), Core.Exprs.sort(Level.Zero), Option.None, Binder.Default).st, NatCtx(kinds = [], kindCounts = {}, kindsOpen = 0, open = 0, opened = Option.None, eager = false, fuel = -1, evaluating = false)), Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)).kindsOpen => 0
+
+decision HandedUpVarsStayOpen
+    date = "2026-12-22"
+    reason =
+        "A variable is named by its type and how many of its kind are open"
+        "(CountedVariables). A job handed up from too deep can mention the"
+        "variables of binders opened between the outermost level and the"
+        "place it was handed up. It was worked out with those binders counted"
+        "closed, so a binder it opened could get one of their variables: rule"
+        "K found fun _ => y equal to fun z => z, and Pestka 0.3.3 accepted a"
+        "proof of False (the Arena's bugs/binder-local-reuse-deferred). The"
+        "job now runs with them counted open. Its answer is held for the"
+        "terms it names, so the retry finds it as before."
+    chosen = "HandedUpVarsStayOpen"
+    rejected = ["OuterCountsRestoredFirst"]
+    impacts = [resumed, spineRetry, majorOuter, natOuter, eqOuter]
 
 decision HandedUpHeld
     date = "2026-11-17"
@@ -6258,7 +6283,7 @@ fn natOuter(r: Result<RO, Fail>, c: NatCtx, e: Expr) -> Result<RO, Fail>
     ? "The outermost level, a Nat operation: done, or a job handed up from too deep worked out here and e tried again (DeepArithmeticResumed, OneDeepJob). The state the job comes with holds everything found so far; what was opened or switched on below is set back as it was here, as finishing would have set it, and the variables made stay made."
     match r
         Result.Ok(ro) -> Result.Ok(natLevel(ro, 0, false))
-        Result.Err(Fail.Deep(j, st)) -> Result.Ok(natAgain(reduceNat(jobDone(j, restored(st, c, 0))?, e)?))
+        Result.Err(Fail.Deep(j, st)) -> Result.Ok(natAgain(reduceNat(resumed(j, st, c)?, e)?))
         Result.Err(Fail.Reject(m)) -> Result.Err(Fail.Reject(m))
         Result.Err(Fail.Decline(m)) -> Result.Err(Fail.Decline(m))
         Result.Err(Fail.Wants(w, st)) -> Result.Err(Fail.Wants(w, st))
@@ -9606,7 +9631,7 @@ fn eqOuter(r: Result<RB, Fail>, c: NatCtx, a: Expr, b: Expr) -> Result<RB, Fail>
     ? "The outermost level, a comparison of arguments: done, or a job handed up from too deep worked out here and a against b compared again (OneDeepJob)."
     match r
         Result.Ok(x) -> Result.Ok(eqLevel(x, 0))
-        Result.Err(Fail.Deep(j, st)) -> Result.Ok(eqAgain(argEq(jobDone(j, restored(st, c, 0))?, a, b)?))
+        Result.Err(Fail.Deep(j, st)) -> Result.Ok(eqAgain(argEq(resumed(j, st, c)?, a, b)?))
         Result.Err(Fail.Reject(m)) -> Result.Err(Fail.Reject(m))
         Result.Err(Fail.Decline(m)) -> Result.Err(Fail.Decline(m))
         Result.Err(Fail.Wants(w, st)) -> Result.Err(Fail.Wants(w, st))
