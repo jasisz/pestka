@@ -40,7 +40,7 @@ Convert the export to [Susz](https://github.com/jasisz/susz) once and check
 the Susz file. That is the fast way:
 
 ```bash
-cargo install susz
+cargo install susz --version 0.8.0 --locked
 susz pack mathlib.ndjson mathlib.susz   # 6.2 GB of ndjson to 653 MB, INDEX included
 .build/target/release/main mathlib.susz [WORKERS]
 ```
@@ -64,7 +64,7 @@ Compiled to Rust, which is the build meant for large inputs:
 bin/build                  # aver compile + cargo build --release into .build/
 bin/build-pgo TRAIN.ndjson # the same, guided by a profile of checking TRAIN
 .build/target/release/main [--high-memory] FILE.susz [WORKERS]  # or FILE.ndjson
-.build/target/release/main --nat-ops FILE [WORKERS]  # list the native Nat operations
+.build/target/release/main --nat-ops FILE [WORKERS]  # list native Nat and ByteArray operations
 .build/target/release/main --only NAME[,NAME...] FILE.susz [WORKERS]
                            # check only some declarations, by the file's INDEX
 .build/target/release/main --brew K FILE.susz [WORKERS]   # check, and write the Kompot file K
@@ -72,6 +72,7 @@ bin/build-pgo TRAIN.ndjson # the same, guided by a profile of checking TRAIN
 .build/target/release/main --help
 tests/run.sh               # fixtures in file order and with --reorder-always
 tests/only.sh              # --only on small files, with damaged INDEX sections
+tests/first-failure.sh     # file order and Kompot when a later theorem loops
 tests/arena.sh DIR         # small Arena tests, in both orders, under bin/capped
 python3 tests/soundness.py corpus DIR --exclude '*/perf/*' --max-bytes 4000000
                                              # compare Pestka with other kernels
@@ -112,10 +113,15 @@ cut into runs, 64 per worker; with more than one worker each run is a job
 to whichever worker ends first, with the facts that worker found (decision
 `RunsQueued` in `check/queue.av`). A theorem's proof stays in the file
 until its run is handed out: main reads the run's proof blocks then, and
-the worker decodes each as it checks its declaration. `--dealt` deals the
-runs to the workers before checking instead, run i to worker i mod the
-workers, as one worker and the wasm build do. An ndjson file is first packed into Susz in memory, with its
-lines parsed on the workers.
+the worker decodes each as it checks its declaration. With `--dealt`, run
+i goes to worker i mod the number of workers. The assignment is fixed
+until a failure. In both modes the queue then keeps only declarations
+before the failure. If a running job spans both sides of that position,
+Pestka cancels it and checks its earlier declarations again.
+
+The wasm launcher uses `--single-thread` to check locally, since sending
+each job to a wasm worker would copy the whole environment. The requested
+worker count still applies when parsing ndjson into Susz in memory.
 
 When each worker has more declarations than its caches hold (`mathlib` on
 one worker), the deferred declarations are checked grouped by the first
@@ -131,11 +137,13 @@ reader allows it on, however small, so that `tests/run.sh` and
 
 The VM is far slower on large files; use it for `verify` and small inputs.
 
-### Native Nat operations
+### Native Nat and ByteArray operations
 
 Run `--nat-ops FILE [WORKERS]` on its own with a Susz or ndjson file.
 The output lists the operations whose definitions passed the equation
-checks, for example `native Nat 2/14 add mul`. An absent definition and
+checks, for example `native Nat 2/14 add mul`. When the file declares
+either byte operation, the line also reports how many of `ByteArray.size`
+and `ByteArray.getAsNat!` passed and names them. An absent definition and
 one that needs ordinary unfolding both count as missing.
 
 This diagnostic reads the input and builds the environment through the
@@ -155,11 +163,13 @@ are written and read by the host binding in `kompot-host/`, with the susz
 crate (capability `Kompot`, `kompot.av`); a plain run never reaches it.
 
 - The Kompot file records this build (the executable's SHA-256), Pestka's
-  version, the memory mode and the set of native Nat operations.
+  version, the memory mode and the set of native Nat and ByteArray operations.
   A change in any of these makes `--drink` decline the file, even with
   `--kompot-sample 0`. Run a full check to start a new Kompot file.
 - `--brew` writes K after the check, rejections included. It writes
-  nothing when the file cannot be read, when a pinned file changed during
+  the outcomes of completed checks and marks unfinished declarations
+  as `not checked`. Cancellation never counts as a successful check.
+  It writes nothing when the file cannot be read, when a pinned file changed during
   the run (a decline), or when the check failed for Kompot's sake (a
   declaration that used another's facts, a read of a constant the file
   does not number); a failed write is said on stderr and leaves the

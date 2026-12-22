@@ -25,6 +25,11 @@ Give it an export of a Lean environment and it checks the declarations, down
 to universe levels, reduction and recursors. Lean itself is not involved in
 the check.
 
+**Upgrading from 0.3.3?** That version accepted a proof of `False`
+([Lean Kernel Arena #542](https://github.com/leanprover/lean-kernel-arena/issues/542)).
+Pestka 0.4.0 fixes the variable reuse that made this possible. Recheck
+exports you relied on and create fresh Kompot files.
+
 Pestka is built around [Susz](https://github.com/jasisz/susz), a binary form
 of [lean4export](https://github.com/leanprover/lean4export) files. It also
 reads lean4export's ndjson directly, but converting it to Susz first with the
@@ -37,9 +42,10 @@ reduction.
 
 It checks **all of mathlib**: 702,040 declarations in the recorded export.
 The same Aver source also compiles to **WebAssembly**, where it checks the
-same corpus under V8. On the [Lean Kernel Arena](https://arena.lean-lang.org/checker/pestka/)
-it answers **all 240 tests with a prescribed outcome correctly** (92 soundness,
-148 completeness). [Measurements and setup →](docs/benchmarks.md)
+same corpus under V8. In a local run of the
+[Lean Kernel Arena](https://arena.lean-lang.org/checker/pestka/) tests
+from 20 December 2026, the native checker gave the expected verdict on
+**all 444 files**. [Measurements and setup →](docs/benchmarks.md)
 It has also checked whole exports of CFSG (39.7 million declarations, in
 1 h 59 min on 64 workers and 125 GiB), the Riemann hypothesis claim and FLT.
 [Large developments →](#large-developments)
@@ -88,7 +94,7 @@ accepted
 To check your own export, convert it to Susz and check that:
 
 ```sh
-cargo install susz
+cargo install susz --version 0.8.0 --locked
 susz pack MyModule.ndjson MyModule.susz
 .build/target/release/main MyModule.susz
 ```
@@ -100,7 +106,8 @@ but is several times slower than `susz`.
 Pestka uses four workers by default. Pass a worker count as the second
 argument, for example `MyModule.ndjson 1`. Each declaration sees only the
 environment available at its position in the file; the verdict reports the
-first failure in file order.
+first failure in file order. Once every earlier declaration has passed,
+Pestka reports the failure without waiting for later proofs to finish.
 
 Pestka runs in its low-memory mode by default; pass `--high-memory` before
 the file name for the fast mode, which uses more memory.
@@ -129,7 +136,7 @@ susz kompot carry old.susz old.kompot new.susz new.kompot  # what carries to new
   declarations, so it costs more than a plain run.
 - `--drink K` takes a file `susz kompot carry` wrote for this Susz file,
   from a file the same Pestka build brewed in the same memory mode.
-  The two files must also agree on which Nat operations Pestka can
+  The two files must also agree on which Nat and ByteArray operations Pestka can
   compute natively. Otherwise `--drink` declines the file.
   Declarations that carried are not checked
   again, except a random sample checked with a trap: a read outside what
@@ -157,7 +164,8 @@ Pestka implements Lean's type theory, including:
 - Universe polymorphism and definitional equality.
 - Mutual and nested inductive types, with recursors derived by Pestka and
   compared against the export.
-- Quotients, proof irrelevance, and the Nat and String literal extensions.
+- Quotients, proof irrelevance, and literals for `Nat`, `String` and
+  `ByteArray`.
 - The renovation's rules that come after Lean 55bd690: complete comparison
   of universe levels with `imax`, eta for partial applications of
   constructors and recursors and for unit-like types with fields
@@ -166,12 +174,24 @@ Pestka implements Lean's type theory, including:
   `Quot` in `Sort (max 1 u)` when the export declares it so
   ([lean4#15023](https://github.com/leanprover/lean4/pull/15023)).
 
-Pestka uses native arithmetic for a Nat operation only after checking
-the file's definition against its recursion equations on fresh variables.
-An operation such as `Nat.mul` can rely on `Nat.add` only if addition
-has already passed. If an equation fails or the attempt runs out of
-steps, the checker unfolds the definition as usual. Run
-`pestka --nat-ops FILE` to see which operations passed.
+Pestka checks each of 14 Nat operations against its recursion equations
+on fresh variables before using native arithmetic. The check uses the
+definition in the export. For example, `Nat.mul` can use native addition
+only if `Nat.add` has already passed. A different definition of addition
+keeps its own meaning, even in a file with a custom prelude.
+
+Lean 4.38 byte array literals expand to `ByteArray.mk` applied to an
+`Array` of bytes built with `UInt8.ofNat`. Pestka checks the types used in
+that expansion. It also checks the equations for `ByteArray.size` and
+`ByteArray.getAsNat!` before computing them directly on literals.
+If an equation fails or the check runs out of steps, Pestka unfolds
+the definition as usual. Run `.build/target/release/main --nat-ops FILE`
+to see which operations passed. This command gives no verdict on the file.
+
+Use [Susz 0.8](docs/susz.md) or later to pack exports with byte array
+literals or `letE.nondep`. The flag matters when comparing nested types
+and recursors. Pestka also checks the universe levels of occurrences of
+an inductive type exactly as written in its constructors.
 
 The input is [Susz 1](https://github.com/jasisz/susz/blob/main/docs/spec.md)
 or lean4export ndjson 3.1 or 3.2. Format 3.2 gives every inductive type the
