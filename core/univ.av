@@ -306,7 +306,7 @@ fn stored(l: Level) -> Level
 
 verify stored
     undefParam(stored(Level.IMax(mkSuccN(sampleParam("u"), 32), Level.Zero)), []) => Option.Some(Core.Names.str(Core.Names.anon(), "u"))
-    instantiate(stored(Level.Max(mkSuccN(Level.Zero, 32), sampleParam("u"))), [], []) => stored(Level.Max(mkSuccN(Level.Zero, 32), sampleParam("u")))
+    instantiate(stored(Level.Max(mkSuccN(Level.Zero, 32), sampleParam("u"))), [], []) == stored(Level.Max(mkSuccN(Level.Zero, 32), sampleParam("u"))) => true
     stored(Level.Max(Level.Zero, Level.Zero)) => Level.Max(Level.Zero, Level.Zero)
     stored(Level.Max(mkSuccN(Level.Zero, 32), Level.Zero)) == mkSuccN(Level.Zero, 32) => false
     normalize(stored(Level.Max(mkSuccN(Level.Zero, 32), Level.Zero))) => mkSuccN(Level.Zero, 32)
