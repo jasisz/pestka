@@ -55,24 +55,27 @@ fn admitted(path: String, all: List<Decl>, ds: List<Decl>) -> Check.Decl.Admitte
 verify admitted
     admitted("", [], []).at => 0
 
-fn binderSource(path: String, count: Int) -> Outcome
-    ? "Read constructor syntax from MAIN, or from the original lines of an ndjson export."
+fn binderSource(path: String, count: Int) -> Result<Map<Name, Expr>, String>
+    ? "Read MAIN or the original ndjson lines. Release all but the constructor types before retrying the block."
     ! [Disk.readBytesAt, Disk.size]
-    match Export.Susz.isSusz(path)
+    source = match Export.Susz.isSusz(path)
         true -> Export.Susz.readBinders(path, count)
         false -> Export.Stream.readBinders(path)
+    match source
+        Outcome.Read(p) -> Result.Ok(constructorTypes(p.decls, {}))
+        Outcome.Rejected(m) -> Result.Err(m)
+        Outcome.Declined(m) -> Result.Err(m)
+        Outcome.IndexInvalid(m) -> Result.Err(m)
 
-fn resumedBlock(a: Check.Decl.Admitted, ds: List<Decl>, source: Outcome) -> Check.Decl.Admitted
-    ? "Retry from the same declaration with only the constructor types kept from the second reading. The workers receive no notes."
+fn resumedBlock(a: Check.Decl.Admitted, ds: List<Decl>, source: Result<Map<Name, Expr>, String>) -> Check.Decl.Admitted
+    ? "Retry from the same declaration. The workers receive no notes."
     ! [Console.error, Disk.readBytesAt, Time.unixMs]
     match source
-        Outcome.Read(p) -> Check.Decl.admitAll(Option.Some(constructorTypes(p.decls, {})), a.run, List.drop(ds, a.at))
-        Outcome.Rejected(m) -> Check.Decl.Admitted.update(a, failure = Option.Some(Fail.Decline("cannot reread binders: {m}")))
-        Outcome.Declined(m) -> Check.Decl.Admitted.update(a, failure = Option.Some(Fail.Decline("cannot reread binders: {m}")))
-        Outcome.IndexInvalid(m) -> Check.Decl.Admitted.update(a, failure = Option.Some(Fail.Decline("cannot reread binders: {m}")))
+        Result.Ok(types) -> Check.Decl.admitAll(Option.Some(types), a.run, List.drop(ds, a.at))
+        Result.Err(m) -> Check.Decl.Admitted.update(a, failure = Option.Some(Fail.Decline("cannot reread binders: {m}")))
 
 verify resumedBlock
-    resumedBlock(Check.Decl.admit([]), [], Outcome.Declined("error")).failure => Option.Some(Fail.Decline("cannot reread binders: error"))
+    resumedBlock(Check.Decl.admit([]), [], Result.Err("error")).failure => Option.Some(Fail.Decline("cannot reread binders: error"))
 
 fn constructorTypes(ds: List<Decl>, acc: Map<Name, Expr>) -> Map<Name, Expr>
     ? "The input constructors of this block and of any earlier container it can copy."
