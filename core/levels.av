@@ -3,6 +3,8 @@ module Levels
         "Universe levels as Lean writes them: zero, successor, max, imax and"
         "parameters. Normalization and comparison come with the type checker;"
         "this module holds the shape, the hash and the parameter test."
+        "Cached keeps the syntax, normal form, structural hash and names"
+        "of parameters of a large pair (SharedLevelSyntax in Core.Univ)."
     exposes [Level, hashOf, hasParam, render]
     depends [Core.Hash, Core.Names]
     effects []
@@ -13,10 +15,12 @@ type Level
     Max(Level, Level)
     IMax(Level, Level)
     Param(Name)
+    Cached(Level, Level, Int, List<Name>)
 
 fn hashOf(l: Level) -> Int
-    ? "Structural hash; levels are small, so it is computed on demand."
+    ? "Structural hash, computed on demand for small levels."
     match l
+        Level.Cached(_, _, h, _) -> h
         Level.Zero -> 2
         Level.Succ(a) -> Core.Hash.mix(3, hashOf(a))
         Level.Max(a, b) -> Core.Hash.mix(Core.Hash.mix(5, hashOf(a)), hashOf(b))
@@ -31,6 +35,7 @@ verify hashOf
 fn hasParam(l: Level) -> Bool
     ? "Whether a universe parameter occurs in the level."
     match l
+        Level.Cached(_, _, _, ps) -> ps != []
         Level.Zero -> false
         Level.Succ(a) -> hasParam(a)
         Level.Max(a, b) -> Bool.or(hasParam(a), hasParam(b))
@@ -45,6 +50,7 @@ verify hasParam
 fn render(l: Level) -> String
     ? "Lean-like display for messages."
     match l
+        Level.Cached(_, normal, _, _) -> render(normal)
         Level.Zero -> "0"
         Level.Succ(a) -> "{render(a)}+1"
         Level.Max(a, b) -> "max ({render(a)}) ({render(b)})"

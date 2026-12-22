@@ -6,7 +6,7 @@ module Univ
         "kernel renovation asks: the reference test where it decides, and"
         "where it does not and an imax is left, each term of one side against"
         "the other, by cases on that term's guard only (ImaxByTerms)."
-    exposes [Offset, toOffset, isExplicit, isZero, isNotZero, normalizesToZero, zeroUnder, zeroUnderTwice, notZeroUnder, mkSucc, mkSuccN, mkMax, mkImax, instantiate, undefParam, normalize, isEquiv, isEquivList, isGeq]
+    exposes [stored, Offset, toOffset, isExplicit, isZero, isNotZero, normalizesToZero, zeroUnder, zeroUnderTwice, notZeroUnder, mkSucc, mkSuccN, mkMax, mkImax, instantiate, undefParam, normalize, isEquiv, isEquivList, isGeq]
     depends [Core.Names, Core.Levels]
     effects []
 
@@ -55,6 +55,7 @@ verify isZero
 fn isNotZero(l: Level) -> Bool
     ? "Never zero, whatever the parameters are."
     match l
+        Level.Cached(_, normal, _, _) -> isNotZero(normal)
         Level.Zero -> false
         Level.Param -> false
         Level.Succ -> true
@@ -68,6 +69,7 @@ verify isNotZero
 fn normalizesToZero(l: Level) -> Bool
     ? "Zero for every assignment, by the reference kernel's syntactic test: imax with a zero right side is zero."
     match l
+        Level.Cached(_, normal, _, _) -> normalizesToZero(normal)
         Level.Zero -> true
         Level.Param -> false
         Level.Succ -> false
@@ -99,6 +101,7 @@ decision ZeroAtTheLevels
 fn zeroUnder(l: Level, ps: List<Name>, us: List<Level>) -> Bool
     ? "normalizesToZero of l with ps replaced by us, without building it (ZeroAtTheLevels)."
     match l
+        Level.Cached(_, normal, _, _) -> zeroUnder(normal, ps, us)
         Level.Zero -> true
         Level.Param(n) -> normalizesToZero(lookup(n, ps, us, l))
         Level.Succ -> false
@@ -112,6 +115,7 @@ verify zeroUnder
 fn zeroUnderTwice(l: Level, ps: List<Name>, us: List<Level>, qs: List<Name>, ws: List<Level>) -> Bool
     ? "normalizesToZero of l with ps replaced by us, then qs by ws, without building either."
     match l
+        Level.Cached(_, normal, _, _) -> zeroUnderTwice(normal, ps, us, qs, ws)
         Level.Zero -> true
         Level.Param(n) -> zeroUnder(lookup(n, ps, us, l), qs, ws)
         Level.Succ -> false
@@ -125,6 +129,7 @@ verify zeroUnderTwice
 fn notZeroUnder(l: Level, ps: List<Name>, us: List<Level>) -> Bool
     ? "isNotZero of l with ps replaced by us, without building it (ZeroAtTheLevels)."
     match l
+        Level.Cached(_, normal, _, _) -> notZeroUnder(normal, ps, us)
         Level.Zero -> false
         Level.Param(n) -> isNotZero(lookup(n, ps, us, l))
         Level.Succ -> true
@@ -156,6 +161,7 @@ verify zeroUnderTwice law likeInstantiated
 fn depth(l: Level) -> Int
     ? "Height of the level tree."
     match l
+        Level.Cached(_, normal, _, _) -> depth(normal)
         Level.Zero -> 0
         Level.Param -> 0
         Level.Succ(a) -> depth(a) + 1
@@ -230,6 +236,7 @@ verify maxContained
 fn isMaxWith(m: Level, l: Level) -> Bool
     ? "m is max l _ or max _ l."
     match m
+        Level.Cached(raw, _, _, _) -> isMaxWith(raw, l)
         Level.Max(x, y) -> Bool.or(x == l, y == l)
         _ -> false
 
@@ -276,11 +283,146 @@ verify mkImax
     mkImax(Level.Succ(Level.Zero), Level.Param(Core.Names.anon())) => Level.Param(Core.Names.anon())
     mkImax(Level.Param(Core.Names.str(Core.Names.anon(), "u")), Level.Param(Core.Names.anon())) => Level.IMax(Level.Param(Core.Names.str(Core.Names.anon(), "u")), Level.Param(Core.Names.anon()))
 
+decision SharedLevelSyntax
+    date = "2026-12-22"
+    reason =
+        "Keeping levels as written must not unfold a shared level as a tree."
+        "A hundred lines of max and imax can stand for billions of nodes."
+        "At a large pair keep the syntax for equality and substitution, its"
+        "hash and parameters for the expression table and scope check, and"
+        "its normal form for arithmetic. The same syntax always gets the"
+        "same fields, including when a pair is rebuilt by instantiation."
+        "A parameter erased by normalization must still be declared."
+    chosen = "SharedLevelSyntax"
+    rejected = ["UnfoldLevelTrees", "ForgetLevelSyntax"]
+    impacts = [stored, instantiate, instShared, undefParam, normalize]
+
+fn stored(l: Level) -> Level
+    ? "Cache a large max or imax, leaving small levels and already stored nodes alone."
+    match l
+        Level.Max -> storedPair(l)
+        Level.IMax -> storedPair(l)
+        _ -> l
+
+verify stored
+    undefParam(stored(Level.IMax(mkSuccN(sampleParam("u"), 32), Level.Zero)), []) => Option.Some(Core.Names.str(Core.Names.anon(), "u"))
+    instantiate(stored(Level.Max(mkSuccN(Level.Zero, 32), sampleParam("u"))), [], []) => stored(Level.Max(mkSuccN(Level.Zero, 32), sampleParam("u")))
+    stored(Level.Max(Level.Zero, Level.Zero)) => Level.Max(Level.Zero, Level.Zero)
+    stored(Level.Max(mkSuccN(Level.Zero, 32), Level.Zero)) == mkSuccN(Level.Zero, 32) => false
+    normalize(stored(Level.Max(mkSuccN(Level.Zero, 32), Level.Zero))) => mkSuccN(Level.Zero, 32)
+
+fn storedPair(l: Level) -> Level
+    ? "A pair is large at 32 nodes, as a term is in Core.Subst."
+    match remaining(l, 32) > 0
+        true -> l
+        false -> Level.Cached(l, normalize(l), Core.Levels.hashOf(l), List.reverse(parameters(l, [])))
+
+verify storedPair
+    storedPair(Level.Max(Level.Zero, Level.Zero)) => Level.Max(Level.Zero, Level.Zero)
+
+fn remaining(l: Level, n: Int) -> Int
+    ? "What remains of n after counting nodes in l, stopping at zero."
+    match n <= 0
+        true -> 0
+        false -> match l
+            Level.Cached -> 0
+            Level.Succ(a) -> remaining(a, n - 1)
+            Level.Max(a, b) -> remaining(b, remaining(a, n - 1))
+            Level.IMax(a, b) -> remaining(b, remaining(a, n - 1))
+            _ -> n - 1
+
+verify remaining
+    remaining(Level.IMax(Level.Zero, Level.Zero), 5) => 2
+    remaining(Level.Max(Level.Zero, Level.Zero), 1) => 0
+
+fn parameters(l: Level, acc: List<Name>) -> List<Name>
+    ? "Names occurring in the syntax, once each, in reverse order of first use."
+    match l
+        Level.Zero -> acc
+        Level.Param(n) -> addNames([n], acc)
+        Level.Succ(a) -> parameters(a, acc)
+        Level.Max(a, b) -> parameters(b, parameters(a, acc))
+        Level.IMax(a, b) -> parameters(b, parameters(a, acc))
+        Level.Cached(_, _, _, ns) -> addNames(ns, acc)
+
+verify parameters
+    parameters(Level.IMax(sampleParam("u"), Level.Zero), []) => [Core.Names.str(Core.Names.anon(), "u")]
+
+fn addNames(ns: List<Name>, acc: List<Name>) -> List<Name>
+    ? "New names added in the order they occur, latest first."
+    match ns
+        [] -> acc
+        [n, ..rest] -> match List.contains(acc, n)
+            true -> addNames(rest, acc)
+            false -> addNames(rest, List.prepend(n, acc))
+
+verify addNames
+    addNames([Core.Names.anon()], [Core.Names.anon()]) => [Core.Names.anon()]
+
+fn missing(ns: List<Name>, ps: List<Name>) -> Option<Name>
+    ? "A parameter in the original syntax that the declaration does not bind."
+    match ns
+        [] -> Option.None
+        [n, ..rest] -> match List.contains(ps, n)
+            true -> missing(rest, ps)
+            false -> Option.Some(n)
+
+verify missing
+    missing([Core.Names.anon()], []) => Option.Some(Core.Names.anon())
+
+record SubLevels
+    level: Level
+    memo: Map<Int, Tuple<Level, Level>>
+
+fn instShared(l: Level, ps: List<Name>, us: List<Level>, memo: Map<Int, Tuple<Level, Level>>) -> SubLevels
+    ? "Instantiate a shared level once, checking the term beside its hash. Keep the original node when nothing changed."
+    match l
+        Level.Cached(raw, _, h, _) -> match Map.get(memo, h)
+            Option.Some((key, value)) -> match key == l
+                true -> SubLevels(level = value, memo = memo)
+                false -> instCached(l, raw, h, ps, us, memo)
+            Option.None -> instCached(l, raw, h, ps, us, memo)
+        Level.Succ(a) -> instSucc(instShared(a, ps, us, memo))
+        Level.Max(a, b) -> instPair(l, a, b, true, ps, us, memo)
+        Level.IMax(a, b) -> instPair(l, a, b, false, ps, us, memo)
+        _ -> SubLevels(level = instantiate(l, ps, us), memo = memo)
+
+verify instShared
+    instShared(stored(Level.Max(mkSuccN(Level.Zero, 32), sampleParam("u"))), [Core.Names.str(Core.Names.anon(), "u")], [Level.Zero], {}).level => mkSuccN(Level.Zero, 32)
+
+fn instCached(l: Level, raw: Level, h: Int, ps: List<Name>, us: List<Level>, memo: Map<Int, Tuple<Level, Level>>) -> SubLevels
+    ? "Remember the result under the original syntax."
+    r = instShared(raw, ps, us, memo)
+    value = match r.level == raw
+        true -> l
+        false -> r.level
+    SubLevels(level = value, memo = Map.set(r.memo, h, (l, value)))
+
+verify instCached
+    Map.len(instCached(stored(Level.Max(mkSuccN(Level.Zero, 32), Level.Zero)), Level.Max(mkSuccN(Level.Zero, 32), Level.Zero), Core.Levels.hashOf(Level.Max(mkSuccN(Level.Zero, 32), Level.Zero)), [], [], {}).memo) => 1
+
+fn instSucc(r: SubLevels) -> SubLevels
+    ? "A successor with the memo of its argument."
+    SubLevels.update(r, level = Level.Succ(r.level))
+
+verify instSucc
+    instSucc(SubLevels(level = Level.Zero, memo = {})).level => Level.Succ(Level.Zero)
+
+fn instPair(l: Level, a: Level, b: Level, isMax: Bool, ps: List<Name>, us: List<Level>, memo: Map<Int, Tuple<Level, Level>>) -> SubLevels
+    ? "Both sides can share levels. Rebuild only where the substitution changed the syntax."
+    x = instShared(a, ps, us, memo)
+    y = instShared(b, ps, us, x.memo)
+    SubLevels(level = rebuild(l, a, b, x.level, y.level, isMax), memo = y.memo)
+
+verify instPair
+    instPair(Level.Max(Level.Zero, Level.Zero), Level.Zero, Level.Zero, true, [], [], {}).level => Level.Max(Level.Zero, Level.Zero)
+
 fn instantiate(l: Level, ps: List<Name>, us: List<Level>) -> Level
     ? "Replaces parameters by levels; rebuilt nodes go through mkMax and mkImax."
     match Core.Levels.hasParam(l)
         false -> l
         true -> match l
+            Level.Cached -> instShared(l, ps, us, {}).level
             Level.Param(n) -> lookup(n, ps, us, l)
             Level.Succ(a) -> Level.Succ(instantiate(a, ps, us))
             Level.Max(a, b) -> rebuild(l, a, b, instantiate(a, ps, us), instantiate(b, ps, us), true)
@@ -297,8 +439,8 @@ fn rebuild(l: Level, a: Level, b: Level, a2: Level, b2: Level, isMax: Bool) -> L
     match Bool.and(a == a2, b == b2)
         true -> l
         false -> match isMax
-            true -> mkMax(a2, b2)
-            false -> mkImax(a2, b2)
+            true -> stored(mkMax(a2, b2))
+            false -> stored(mkImax(a2, b2))
 
 verify rebuild
     rebuild(Level.Max(Level.Zero, Level.Zero), Level.Zero, Level.Zero, Level.Zero, Level.Zero, true) => Level.Max(Level.Zero, Level.Zero)
@@ -320,6 +462,7 @@ verify lookup
 fn undefParam(l: Level, ps: List<Name>) -> Option<Name>
     ? "A parameter occurring in l that is not among ps."
     match l
+        Level.Cached(_, _, _, names) -> missing(names, ps)
         Level.Zero -> Option.None
         Level.Param(n) -> match List.contains(ps, n)
             true -> Option.None
@@ -344,6 +487,7 @@ verify firstSome
 fn kindRank(l: Level) -> Int
     ? "The reference kernel's order of level kinds."
     match l
+        Level.Cached(_, normal, _, _) -> kindRank(normal)
         Level.Zero -> 0
         Level.Succ -> 1
         Level.Max -> 2
@@ -437,6 +581,7 @@ fn normalize(l: Level) -> Level
     ? "The reference kernel's normal form."
     o = toOffset(l)
     match o.base
+        Level.Cached(_, normal, _, _) -> mkSuccN(normal, o.k)
         Level.IMax(a, b) -> mkSuccN(mkImax(normalize(a), normalize(b)), o.k)
         Level.Max -> normMax(o)
         _ -> l
@@ -583,7 +728,7 @@ fn isEquiv(a: Level, b: Level) -> Bool
     ? "Equal, or equal normal forms. Without imax the normal forms are compared by what they are made of, without building them (EquivByMaxima); with it, normal forms that differ are compared both ways by guarded terms (ImaxByTerms)."
     match a == b
         true -> true
-        false -> match Bool.or(hasImax(a), hasImax(b))
+        false -> match Bool.or(needsNormalForm(a), needsNormalForm(b))
             true -> equivNormal(normalize(a), normalize(b))
             false -> sameMaxima(a, b)
 
@@ -671,6 +816,7 @@ verify coversAll
 fn decSet(l: Level) -> Option<List<Name>>
     ? "The parameters that decide whether l is zero: none when it never is, else a list D with l zero exactly when every parameter of D is (empty: always zero)."
     match l
+        Level.Cached(_, normal, _, _) -> decSet(normal)
         Level.Zero -> Option.Some([])
         Level.Param(p) -> Option.Some([p])
         Level.Succ -> Option.None
@@ -698,6 +844,7 @@ verify decUnion
 fn gterms(l: Level) -> List<GTerm>
     ? "l as a max of guarded terms, none at most another (ImaxByTerms)."
     match l
+        Level.Cached(_, normal, _, _) -> gterms(normal)
         Level.Zero -> []
         Level.Param(p) -> [GTerm(guard = [], base = Option.Some(p), k = 0)]
         Level.Succ(a) -> addTerms(succTerms(gterms(a)), [GTerm(guard = [], base = Option.None, k = 1)])
@@ -1011,17 +1158,18 @@ decision EquivByMaxima
     rejected = ["NormalizeBoth"]
     impacts = [isEquiv, sameMaxima]
 
-fn hasImax(l: Level) -> Bool
-    ? "Whether an imax occurs in the level."
+fn needsNormalForm(l: Level) -> Bool
+    ? "Use the normal form for imax and for a cached level, whose tree can be very large."
     match l
-        Level.Succ(a) -> hasImax(a)
-        Level.Max(a, b) -> Bool.or(hasImax(a), hasImax(b))
+        Level.Cached -> true
+        Level.Succ(a) -> needsNormalForm(a)
+        Level.Max(a, b) -> Bool.or(needsNormalForm(a), needsNormalForm(b))
         Level.IMax -> true
         _ -> false
 
-verify hasImax
-    hasImax(Level.Max(Level.Zero, Level.Succ(Level.IMax(Level.Zero, Level.Zero)))) => true
-    hasImax(Level.Max(Level.Zero, sampleParam("u"))) => false
+verify needsNormalForm
+    needsNormalForm(Level.Max(Level.Zero, Level.Succ(Level.IMax(Level.Zero, Level.Zero)))) => true
+    needsNormalForm(Level.Max(Level.Zero, sampleParam("u"))) => false
 
 fn sameMaxima(a: Level, b: Level) -> Bool
     ? "For levels without imax: every parameter has the same most successors in both, and the kept numeral is the same."
@@ -1050,6 +1198,7 @@ verify paramsAgree
 fn topOf(l: Level, p: Name, off: Int) -> Int
     ? "The most successors above parameter p in l, -1 where p does not occur."
     match l
+        Level.Cached(_, normal, _, _) -> topOf(normal, p, off)
         Level.Param(q) -> match q == p
             true -> off
             false -> -1
@@ -1065,6 +1214,7 @@ verify topOf
 fn numeralTop(l: Level, off: Int) -> Int
     ? "The largest numeral in l, -1 when there is none."
     match l
+        Level.Cached(_, normal, _, _) -> numeralTop(normal, off)
         Level.Zero -> off
         Level.Succ(x) -> numeralTop(x, off + 1)
         Level.Max(x, y) -> Int.max(numeralTop(x, off), numeralTop(y, off))
@@ -1078,6 +1228,7 @@ verify numeralTop
 fn paramTop(l: Level, off: Int) -> Int
     ? "The most successors above any parameter in l, -1 when there is none."
     match l
+        Level.Cached(_, normal, _, _) -> paramTop(normal, off)
         Level.Zero -> -1
         Level.Param -> off
         Level.Succ(x) -> paramTop(x, off + 1)
@@ -1125,7 +1276,7 @@ fn isGeq(a: Level, b: Level) -> Bool
     nb = normalize(b)
     match geqCore(na, nb)
         true -> true
-        false -> match Bool.or(hasImax(na), hasImax(nb))
+        false -> match Bool.or(needsNormalForm(na), needsNormalForm(nb))
             true -> coversAll(gterms(na), gterms(nb))
             false -> false
 
@@ -1192,6 +1343,7 @@ verify geqOffsets
 fn levelValue(l: Level, ps: List<Name>, vs: List<Int>) -> Int
     ? "What a level denotes when parameter ps[i] stands for vs[i]; a parameter without a value is zero."
     match l
+        Level.Cached(_, normal, _, _) -> levelValue(normal, ps, vs)
         Level.Zero -> 0
         Level.Succ(a) -> levelValue(a, ps, vs) + 1
         Level.Max(a, b) -> Int.max(levelValue(a, ps, vs), levelValue(b, ps, vs))

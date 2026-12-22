@@ -1,0 +1,16 @@
+{"meta":{"exporter":{"name":"lean4export","version":"3.2.0"},"format":{"version":"3.2.0"},"lean":{"githash":"x","version":"4.38.0-rc1"}}}
+{"in":1,"str":{"pre":0,"str":"T"}}
+{"in":2,"str":{"pre":0,"str":"u"}}
+{"succ":0,"il":1}
+{"sort":1,"ie":0}
+{"in":3,"str":{"pre":1,"str":"mk"}}
+{"in":4,"str":{"pre":0,"str":"x"}}
+{"sort":0,"ie":1}
+{"lam":{"binderInfo":"default","name":4,"type":0,"body":1},"ie":2}
+{"param":2,"il":2}
+{"max":[2,2],"il":3}
+{"const":{"name":1,"us":[3]},"ie":3}
+{"app":{"fn":2,"arg":3},"ie":4}
+{"const":{"name":1,"us":[2]},"ie":5}
+{"forallE":{"binderInfo":"default","name":4,"type":1,"body":3},"ie":6}
+{"inductive":{"types":[{"name":1,"levelParams":[2],"type":0,"numParams":0,"numIndices":0,"all":[1],"ctors":[3],"numNested":0,"isRec":false,"isUnsafe":false,"isImpredicative":false,"isK":false,"hasProjections":false,"hasEta":false,"hasLargeElim":true}],"ctors":[{"name":3,"levelParams":[2],"type":6,"induct":1,"cidx":0,"numParams":0,"numFields":1,"isUnsafe":false}],"recs":[]}}
