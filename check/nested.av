@@ -13,7 +13,7 @@ module Nested
     effects []
 
 record NS
-    syntax: Option<Map<Name, Expr>>
+    syntax: Syntax
     st: St
     env: Env
     params: List<Expr>
@@ -156,16 +156,26 @@ fn replaceParams(e: Expr, from: List<Expr>, to: List<Expr>) -> Expr
 verify replaceParams
     replaceParams(Core.Exprs.fvar(3), [Core.Exprs.fvar(3)], [Core.Exprs.fvar(7)]) => Core.Exprs.fvar(7)
 
-fn eliminate(syntax: Option<Map<Name, Expr>>, env: Env, blk: Blk) -> Result<NS, Fail>
+fn eliminate(syntax: Syntax, env: Env, blk: Blk) -> Result<NS, Fail>
     ? "Replaces nested occurrences until none is left; the result's types are the enlarged block."
     p = getParams(Check.State.fresh(env, blk.lparams, Safety.Safe), firstType(blk.types), blk.nparams, [])?
     ns = NS(syntax = syntax, st = p.st, env = env, params = p.xs, nparams = blk.nparams, lvls = blk.levels, aux = [], types = blk.types, next = 1)
     match syntax
-        Option.None -> queue(ns, 0)
-        Option.Some -> namedBlock(ns, queue(NS.update(ns, types = namedTypes(ns, blk.types, [])?), 0)?)
+        Syntax.Plain -> match queue(ns, 0)
+            Result.Ok(done) -> Result.Ok(done)
+            Result.Err(Fail.NeedBinders) -> withNotes(NS.update(ns, syntax = Syntax.Paths))
+            Result.Err(err) -> Result.Err(err)
+        _ -> withNotes(ns)
+
+fn withNotes(ns: NS) -> Result<NS, Fail>
+    ? "Open the constructors with notes already in place, so substitutions preserve their origin."
+    namedBlock(ns, queue(NS.update(ns, types = namedTypes(ns, ns.types, [])?), 0)?)
+
+verify withNotes
+    withNotes(emptyNS()) => Result.Ok(emptyNS())
 
 verify eliminate
-    eliminate(Option.None, Check.State.envEmpty(), Check.Blk.start([], 0, [], 0)) == Result.Err(Fail.Reject("x")) => false
+    eliminate(Syntax.Plain, Check.State.envEmpty(), Check.Blk.start([], 0, [], 0)) == Result.Err(Fail.Reject("x")) => false
 
 decision ExactNestedParameters
     date = "2026-12-22"
@@ -201,22 +211,101 @@ fn namedCtors(ns: NS, cs: List<CtorIn>, acc: List<CtorIn>) -> Result<List<CtorIn
 verify namedCtors
     namedCtors(emptyNS(), [], []) => Result.Ok([])
 
+decision BinderOrigins
+    date = "2026-12-22"
+    reason =
+        "Copying a container puts the very same parameter in its fields"
+        "and result. Label a binder by its constructor and position before"
+        "any substitution. Copies of one position have the same name and"
+        "annotation. Different positions can still be one record in the"
+        "file. Try record numbers next, then actual names if two records"
+        "might agree. Only equality is conclusive at either earlier step."
+        "Bound the position walk because sharing can give a short type"
+        "exponentially many positions. Record numbers need no such walk."
+    chosen = "BinderOrigins"
+    rejected = ["EveryMatchReadsNames", "DifferentPositionsMeanDifferentNames"]
+    impacts = [eliminate, namedCtor, byPosition, nestedFound, distinct]
+
 fn namedCtor(ns: NS, n: Name, ty: Expr) -> Result<Expr, Fail>
-    ? "Use the second reading only for the same constructor type. A missing note table entry cannot mean anonymous."
+    ? "The notes always come from the original constructor, including for a copy in an auxiliary type."
     match ns.syntax
-        Option.None -> Result.Ok(ty)
-        Option.Some(m) -> match Map.get(m, n)
-            Option.None -> Result.Err(reject("missing constructor '{Core.Names.render(n)}' on second reading"))
-            Option.Some(t) -> match erased(ns, t)? == ty
-                true -> Result.Ok(t)
-                false -> Result.Err(reject("constructor '{Core.Names.render(n)}' changed on second reading"))
+        Syntax.Plain -> Result.Ok(ty)
+        Syntax.Paths -> Result.Ok(byPosition(n, ty, 0)?.term)
+        Syntax.Records(m) -> supplied(ns, n, ty, Map.get(m, n))
+        Syntax.Named(m) -> supplied(ns, n, ty, Map.get(m, n))
 
 verify namedCtor
-    namedCtor(NS.update(emptyNS(), syntax = Option.Some({})), Core.Names.anon(), Core.Exprs.bvar(0)) => Result.Err(Fail.Reject("missing constructor '[anonymous]' on second reading"))
+    namedCtor(NS.update(emptyNS(), syntax = Syntax.Named({})), Core.Names.anon(), Core.Exprs.bvar(0)) => Result.Err(Fail.NeedBinders([Core.Names.anon()]))
+
+fn supplied(ns: NS, n: Name, ty: Expr, found: Option<Expr>) -> Result<Expr, Fail>
+    ? "Ask for an earlier container when first copied. Check that removing its notes gives the checked type."
+    match found
+        Option.None -> Result.Err(Fail.NeedBinders([n]))
+        Option.Some(t) -> match erased(ns, t)? == ty
+            true -> Result.Ok(t)
+            false -> Result.Err(reject("constructor '{Core.Names.render(n)}' changed on second reading"))
+
+verify supplied
+    supplied(emptyNS(), Core.Names.anon(), Core.Exprs.bvar(0), Option.Some(Core.Exprs.bvar(0))) => Result.Ok(Core.Exprs.bvar(0))
+
+record Marked
+    term: Expr
+    next: Int
+
+fn byPosition(c: Name, e: Expr, i: Int) -> Result<Marked, Fail>
+    ? "Number positions in preorder within one input constructor. After 512 nodes switch to the file DAG."
+    match i >= 512
+        true -> Result.Err(Fail.NeedBinders([]))
+        false -> match e
+            Expr.App(_, f, a) -> markedPair(c, e, i, byPosition(c, f, i + 1)?, a)
+            Expr.Pi(_, t, b) -> markedPair(c, e, i, byPosition(c, t, i + 1)?, b)
+            Expr.Lam(_, t, b) -> markedPair(c, e, i, byPosition(c, t, i + 1)?, b)
+            Expr.Let(_, nd, t, v, b) -> markedLet(c, i, byPosition(c, t, i + 1)?, v, b, nd)
+            Expr.Proj(_, n, k, x) -> markedProj(n, k, byPosition(c, x, i + 1)?)
+            _ -> Result.Ok(Marked(term = e, next = i + 1))
+
+verify byPosition
+    byPosition(Core.Names.anon(), Core.Exprs.bvar(0), 512) => Result.Err(Fail.NeedBinders([]))
+    byPosition(Core.Names.anon(), Core.Exprs.bvar(0), 3) => Result.Ok(Marked(term = Core.Exprs.bvar(0), next = 4))
+
+fn markedPair(c: Name, e: Expr, i: Int, x: Marked, y: Expr) -> Result<Marked, Fail>
+    ? "A binder at i or an application. Its second subtree starts after the first."
+    r = byPosition(c, y, x.next)?
+    t = match e
+        Expr.Pi -> Core.Exprs.pi(Core.Names.anon(), position(c, i, x.term), r.term, Binder.Default)
+        Expr.Lam -> Core.Exprs.lam(Core.Names.anon(), position(c, i, x.term), r.term, Binder.Default)
+        _ -> Core.Exprs.app(x.term, r.term)
+    Result.Ok(Marked(term = t, next = r.next))
+
+verify markedPair
+    markedPair(Core.Names.anon(), Core.Exprs.app(Core.Exprs.bvar(0), Core.Exprs.bvar(1)), 0, Marked(term = Core.Exprs.bvar(0), next = 2), Core.Exprs.bvar(1)) => Result.Ok(Marked(term = Core.Exprs.app(Core.Exprs.bvar(0), Core.Exprs.bvar(1)), next = 3))
+
+fn position(c: Name, i: Int, t: Expr) -> Expr
+    ? "A position is unique within its constructor. This pass never mixes positions with actual names."
+    Core.Exprs.notedDomain(Core.Names.num(c, i), Binder.Default, t)
+
+verify position
+    position(Core.Names.anon(), 1, Core.Exprs.bvar(0)) == position(Core.Names.anon(), 2, Core.Exprs.bvar(0)) => false
+
+fn markedLet(c: Name, i: Int, t: Marked, v: Expr, b: Expr, nd: Bool) -> Result<Marked, Fail>
+    ? "Number the value and body after the type."
+    x = byPosition(c, v, t.next)?
+    y = byPosition(c, b, x.next)?
+    Result.Ok(Marked(term = Core.Exprs.letWith(Core.Names.anon(), position(c, i, t.term), x.term, y.term, nd), next = y.next))
+
+verify markedLet
+    markedLet(Core.Names.anon(), 0, Marked(term = Core.Exprs.bvar(0), next = 2), Core.Exprs.bvar(1), Core.Exprs.bvar(0), false) == Result.Err(Fail.NeedBinders([])) => false
+
+fn markedProj(n: Name, k: Int, x: Marked) -> Result<Marked, Fail>
+    ? "Keep the position after the projected term."
+    Result.Ok(Marked.update(x, term = Core.Exprs.proj(n, k, x.term)))
+
+verify markedProj
+    markedProj(Core.Names.anon(), 0, Marked(term = Core.Exprs.bvar(0), next = 2)) => Result.Ok(Marked(term = Core.Exprs.proj(Core.Names.anon(), 0, Core.Exprs.bvar(0)), next = 2))
 
 fn namedBlock(start: NS, r: NS) -> Result<NS, Fail>
     ? "The rewritten constructors are already closed and plain. Only the block parameters remain open in the auxiliary applications."
-    Result.Ok(NS.update(r, syntax = Option.None, st = start.st, aux = plainAux(r, r.aux, [])?))
+    Result.Ok(NS.update(r, syntax = Syntax.Plain, st = start.st, aux = plainAux(r, r.aux, [])?))
 
 verify namedBlock
     namedBlock(emptyNS(), emptyNS()) => Result.Ok(emptyNS())
@@ -233,11 +322,11 @@ verify plainAux
 fn erased(ns: NS, e: Expr) -> Result<Expr, Fail>
     ? "The ordinary expression for typing and replay. No work on the ordinary path."
     match ns.syntax
-        Option.None -> Result.Ok(e)
-        Option.Some -> Result.Ok(rewrite(Rewrite.Erase, ns, [], e, Core.Cache.empty())?.e)
+        Syntax.Plain -> Result.Ok(e)
+        _ -> Result.Ok(rewrite(Rewrite.Erase, ns, [], e, Core.Cache.empty())?.e)
 
 verify erased
-    erased(NS.update(emptyNS(), syntax = Option.Some({})), Core.Exprs.notedDomain(Core.Names.anon(), Binder.Implicit, Core.Exprs.bvar(0))) => Result.Ok(Core.Exprs.bvar(0))
+    erased(NS.update(emptyNS(), syntax = Syntax.Named({})), Core.Exprs.notedDomain(Core.Names.anon(), Binder.Implicit, Core.Exprs.bvar(0))) => Result.Ok(Core.Exprs.bvar(0))
 
 fn paramsAreBinders(env: Env, blk: Blk) -> Result<Unit, Fail>
     ? "The first type's parameters are binders as written, not after reduction: the reference kernel opens them this way for every block, nested or not, before it looks for nested occurrences."
@@ -312,7 +401,7 @@ decision SharedNestedTypes
 
 fn emptyNS() -> NS
     ? "An empty block for examples."
-    NS(syntax = Option.None, st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1)
+    NS(syntax = Syntax.Plain, st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1)
 
 verify emptyNS
     emptyNS().next => 1
@@ -330,7 +419,7 @@ verify rewrite
 
 fn remember(before: Int, r: NE, e: Expr) -> Result<NE, Fail>
     ? "Before names are read the first reuse must reach nestedFound. A second visit either asks for names or can now be cached."
-    match Bool.and(before != r.ns.next, r.ns.syntax == Option.None)
+    match Bool.and(before != r.ns.next, r.ns.syntax == Syntax.Plain)
         true -> Result.Ok(r)
         false -> Result.Ok(NE.update(r, memo = Check.State.cachePut(r.memo, e, r.e)))
 
@@ -351,9 +440,9 @@ fn atHead(mode: Rewrite, ns: NS, as: List<Expr>, e: Expr) -> Result<NO, Fail>
     ? "Introducing a group can change the block. Restoring one only reads it."
     match mode
         Rewrite.CheckBinders -> match e
-            Expr.Pi -> Result.Err(Fail.NeedBinders)
-            Expr.Lam -> Result.Err(Fail.NeedBinders)
-            Expr.Let -> Result.Err(Fail.NeedBinders)
+            Expr.Pi -> Result.Err(Fail.NeedBinders([]))
+            Expr.Lam -> Result.Err(Fail.NeedBinders([]))
+            Expr.Let -> Result.Err(Fail.NeedBinders([]))
             _ -> Result.Ok(NO(ns = ns, o = Option.None))
         Rewrite.Erase -> Result.Ok(NO(ns = ns, o = Option.None))
         Rewrite.Replace -> replaceIfNested(ns, as, e)
@@ -430,21 +519,42 @@ fn nestedFound(ns: NS, as: List<Expr>, e: Expr, iv: IndType) -> Result<NO, Fail>
     key = replaceParams(ias, as, ns.params)
     match lookupAux(ns.aux, key)
         Option.Some(aux) -> reuse(ns, key, auxApp(ns, aux, as, List.drop(args, iv.numParams)))
-        Option.None -> createGroup(ns, as, iv, Core.Apps.fnOf(e), args)
+        Option.None -> createGroup(distinct(ns, key)?, as, iv, Core.Apps.fnOf(e), args)
+
+fn distinct(ns: NS, key: Expr) -> Result<NS, Fail>
+    ? "Before actual names, a miss on origins must also miss on the ordinary terms."
+    match ns.syntax
+        Syntax.Paths -> apart(ns, erased(ns, key)?, ns.aux)
+        Syntax.Records -> apart(ns, erased(ns, key)?, ns.aux)
+        _ -> Result.Ok(ns)
+
+verify distinct
+    distinct(emptyNS(), Core.Exprs.bvar(0)) => Result.Ok(emptyNS())
+
+fn apart(ns: NS, key: Expr, xs: List<Tuple<Expr, Name>>) -> Result<NS, Fail>
+    ? "Matching after erasure means that only the labels differ. Try the next comparison."
+    match xs
+        [] -> Result.Ok(ns)
+        [(e, _), ..rest] -> match erased(ns, e)? == key
+            true -> Result.Err(Fail.NeedBinders([]))
+            false -> apart(ns, key, rest)
+
+verify apart
+    apart(emptyNS(), Core.Exprs.bvar(0), [(Core.Exprs.bvar(0), Core.Names.anon())]) => Result.Err(Fail.NeedBinders([]))
 
 verify nestedFound
-    nestedFound(NS(syntax = Option.None, st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [(Core.Exprs.fvar(0), Core.Names.anon())], types = [], next = 1), [], Core.Exprs.app(Core.Exprs.fvar(0), Core.Exprs.fvar(1)), IndType(head = Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), numParams = 0, numIndices = 0, all = [], ctors = [], numNested = 0, isRec = false, isUnsafe = false, isReflexive = Option.Some(false), flags = Option.None)) == Result.Err(Fail.Reject("x")) => false
+    nestedFound(NS(syntax = Syntax.Plain, st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [(Core.Exprs.fvar(0), Core.Names.anon())], types = [], next = 1), [], Core.Exprs.app(Core.Exprs.fvar(0), Core.Exprs.fvar(1)), IndType(head = Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), numParams = 0, numIndices = 0, all = [], ctors = [], numNested = 0, isRec = false, isUnsafe = false, isReflexive = Option.Some(false), flags = Option.None)) == Result.Err(Fail.Reject("x")) => false
 
 fn reuse(ns: NS, key: Expr, app: Expr) -> Result<NO, Fail>
     ? "A match without notes is final only if the common parameters contain no binder."
     match ns.syntax
-        Option.Some -> Result.Ok(NO(ns = ns, o = Option.Some(app)))
-        Option.None -> match rewrite(Rewrite.CheckBinders, ns, [], key, Core.Cache.empty())
+        Syntax.Plain -> match rewrite(Rewrite.CheckBinders, ns, [], key, Core.Cache.empty())
             Result.Err(e) -> Result.Err(e)
             Result.Ok -> Result.Ok(NO(ns = ns, o = Option.Some(app)))
+        _ -> Result.Ok(NO(ns = ns, o = Option.Some(app)))
 
 verify reuse
-    reuse(emptyNS(), Core.Exprs.pi(Core.Names.anon(), Core.Exprs.fvar(1), Core.Exprs.fvar(1), Binder.Default), Core.Exprs.fvar(0)) => Result.Err(Fail.NeedBinders)
+    reuse(emptyNS(), Core.Exprs.pi(Core.Names.anon(), Core.Exprs.fvar(1), Core.Exprs.fvar(1), Binder.Default), Core.Exprs.fvar(0)) => Result.Err(Fail.NeedBinders([]))
     reuse(emptyNS(), Core.Exprs.fvar(1), Core.Exprs.fvar(0)) => Result.Ok(NO(ns = emptyNS(), o = Option.Some(Core.Exprs.fvar(0))))
 
 fn auxApp(ns: NS, aux: Name, as: List<Expr>, rest: List<Expr>) -> Expr
@@ -515,7 +625,7 @@ fn oneMember(gr: GR, as: List<Expr>, iv: IndType, iName: Option<Name>, fn0: Expr
     ilvls = levelsOf(fn0)
     jv = memberInd(ns.env, j)?
     jty = Check.Telescope.piBinding(ns.st, as, instPiParams(Core.Subst.instLevelParams(jv.head.ty, jv.head.params, ilvls), iv.numParams, ps)?)
-    ctors = auxCtors(ns, as, jv.ctors, j, un.name, ilvls, iv.numParams, ps, [])?
+    ctors = containerCtors(jv.ctors, auxCtors(ns, as, jv.ctors, j, un.name, ilvls, iv.numParams, ps, []))?
     ns2 = NS.update(ns, aux = List.concat(ns.aux, [(replaceParams(Core.Apps.mkApps(Core.Exprs.cnst(j, ilvls), ps), as, ns.params), un.name)]), types = List.concat(ns.types, [TypeIn(name = un.name, ty = erased(ns, jty)?, ctors = ctors, flags = auxFlags(Check.Blk.firstFlags(ns.types), jv.flags))]))
     match iName == Option.Some(j)
         true -> Result.Ok(GR(ns = ns2, result = Option.Some(auxApp(ns2, un.name, as, List.drop(args, iv.numParams)))))
@@ -583,6 +693,16 @@ fn stripPis(e: Expr, k: Int, ps: List<Expr>, n: Int) -> Result<Expr, Fail>
 
 verify stripPis
     stripPis(Core.Exprs.fvar(0), 1, [], 1) => Result.Err(Fail.Reject("invalid nested inductive datatype, ill-formed declaration"))
+
+fn containerCtors(names: List<Name>, r: Result<List<CtorIn>, Fail>) -> Result<List<CtorIn>, Fail>
+    ? "When one constructor needs a file record, request the whole container together to avoid one retry per constructor."
+    match r
+        Result.Err(Fail.NeedBinders([_, .._])) -> Result.Err(Fail.NeedBinders(names))
+        _ -> r
+
+verify containerCtors
+    containerCtors([Core.Names.anon()], Result.Err(Fail.NeedBinders([]))) => Result.Err(Fail.NeedBinders([]))
+    containerCtors([], Result.Ok([])) => Result.Ok([])
 
 fn auxCtors(ns: NS, as: List<Expr>, cs: List<Name>, j: Name, aux: Name, ilvls: List<Level>, np: Int, ps: List<Expr>, acc: List<CtorIn>) -> Result<List<CtorIn>, Fail>
     ? "Copies of the member's constructors, renamed under the auxiliary type."
@@ -849,7 +969,7 @@ fn inAs(ns: NS, as: List<Expr>, nested: Expr) -> Expr
     replaceParams(nested, ns.params, as)
 
 verify inAs
-    inAs(NS(syntax = Option.None, st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [Core.Exprs.fvar(1)], nparams = 1, lvls = [], aux = [], types = [], next = 1), [Core.Exprs.fvar(9)], Core.Exprs.fvar(1)) => Core.Exprs.fvar(9)
+    inAs(NS(syntax = Syntax.Plain, st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [Core.Exprs.fvar(1)], nparams = 1, lvls = [], aux = [], types = [], next = 1), [Core.Exprs.fvar(9)], Core.Exprs.fvar(1)) => Core.Exprs.fvar(9)
 
 fn auxTypeApp(ns: NS, as: List<Expr>, nested: Expr, args: List<Expr>) -> Result<Expr, Fail>
     ? "auxI As is becomes I Ds is."
@@ -858,7 +978,7 @@ fn auxTypeApp(ns: NS, as: List<Expr>, nested: Expr, args: List<Expr>) -> Result<
         false -> Result.Ok(Core.Apps.mkApps(inAs(ns, as, nested), List.drop(args, ns.nparams)))
 
 verify auxTypeApp
-    auxTypeApp(NS(syntax = Option.None, st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 1, lvls = [], aux = [], types = [], next = 1), [], Core.Exprs.fvar(0), []) => Result.Err(Fail.Reject("failed to restore nested inductive types, auxiliary type is not applied to all parameters"))
+    auxTypeApp(NS(syntax = Syntax.Plain, st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 1, lvls = [], aux = [], types = [], next = 1), [], Core.Exprs.fvar(0), []) => Result.Err(Fail.Reject("failed to restore nested inductive types, auxiliary type is not applied to all parameters"))
 
 fn auxCtorApp(ns: NS, as: List<Expr>, nested: Expr, auxI: Name, f: Name, args: List<Expr>) -> Result<Expr, Fail>
     ? "auxI.c As fields becomes I.c Ds fields."
@@ -869,7 +989,7 @@ fn auxCtorApp(ns: NS, as: List<Expr>, nested: Expr, auxI: Name, f: Name, args: L
             _ -> Result.Err(reject("failed to restore nested inductive types, nested occurrence is not an inductive type application"))
 
 verify auxCtorApp
-    auxCtorApp(NS(syntax = Option.None, st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 1, lvls = [], aux = [], types = [], next = 1), [], Core.Exprs.fvar(0), Core.Names.anon(), Core.Names.anon(), []) => Result.Err(Fail.Reject("failed to restore nested inductive types, auxiliary constructor is not applied to all parameters"))
+    auxCtorApp(NS(syntax = Syntax.Plain, st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 1, lvls = [], aux = [], types = [], next = 1), [], Core.Exprs.fvar(0), Core.Names.anon(), Core.Names.anon(), []) => Result.Err(Fail.Reject("failed to restore nested inductive types, auxiliary constructor is not applied to all parameters"))
 
 fn recheck(rc: RC, ns: NS, blk: Blk) -> Result<Map<Name, Const>, Fail>
     ? "The occurrences replaced by auxiliary types, then every restored constant, are type checked in the new environment."

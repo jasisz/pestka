@@ -24,14 +24,14 @@ fn nm(n: Name) -> String
 verify nm
     nm(Core.Names.anon()) => "[anonymous]"
 
-fn addInductive(syntax: Option<Map<Name, Expr>>, env: Env, types: List<IndType>, ctors: List<Ctor>, recs: List<Rec>) -> Result<Map<Name, Const>, Fail>
+fn addInductive(syntax: Syntax, env: Env, types: List<IndType>, ctors: List<Ctor>, recs: List<Rec>) -> Result<Map<Name, Const>, Fail>
     ? "Checks the block against env and returns the constants it derives, which are not in env yet."
     match types
         [] -> Result.Err(reject("invalid empty (mutual) inductive datatype declaration"))
         [first, .._] -> fromFirst(syntax, env, first, types, ctors, recs, typeIns(types, ctors, [])?)
 
 verify addInductive
-    addInductive(Option.None, Check.State.envEmpty(), [], [], []) => Result.Err(Fail.Reject("invalid empty (mutual) inductive datatype declaration"))
+    addInductive(Syntax.Plain, Check.State.envEmpty(), [], [], []) => Result.Err(Fail.Reject("invalid empty (mutual) inductive datatype declaration"))
 
 fn typeIns(types: List<IndType>, ctors: List<Ctor>, acc: List<TypeIn>) -> Result<List<TypeIn>, Fail>
     ? "Each type with the types of the constructors it lists, and its flags if the export gives them."
@@ -64,24 +64,24 @@ fn findCtor(cs: List<Ctor>, n: Name) -> Option<Ctor>
 verify findCtor
     findCtor([], Core.Names.anon()) => Option.None
 
-fn fromFirst(syntax: Option<Map<Name, Expr>>, env: Env, first: IndType, types: List<IndType>, ctors: List<Ctor>, recs: List<Rec>, tins: List<TypeIn>) -> Result<Map<Name, Const>, Fail>
+fn fromFirst(syntax: Syntax, env: Env, first: IndType, types: List<IndType>, ctors: List<Ctor>, recs: List<Rec>, tins: List<TypeIn>) -> Result<Map<Name, Const>, Fail>
     ? "The first type gives the universe parameters and the parameter count."
     blk = Blk.update(Check.Blk.start(first.head.params, first.numParams, tins, 0), reflexive = first.isReflexive != Option.None)
     match anyReserved(tins)
         true -> Result.Err(reject("invalid declaration, it uses the reserved prefix '_nested'"))
         false -> withParams(syntax, Check.Nested.paramsAreBinders(env, blk)?, env, blk, types, ctors, recs, tins)
 
-fn withParams(syntax: Option<Map<Name, Expr>>, u: Unit, env: Env, blk: Blk, types: List<IndType>, ctors: List<Ctor>, recs: List<Rec>, tins: List<TypeIn>) -> Result<Map<Name, Const>, Fail>
+fn withParams(syntax: Syntax, u: Unit, env: Env, blk: Blk, types: List<IndType>, ctors: List<Ctor>, recs: List<Rec>, tins: List<TypeIn>) -> Result<Map<Name, Const>, Fail>
     ? "Parameters checked as binders; the nested path or the plain one."
     match nestedTypes(env, blk.names, tins)
         true -> nestedPath(syntax, Check.Induct.checkUniform(blk)?, env, blk, types, ctors, recs)
         false -> afterUniform(Check.Induct.checkUniform(blk)?, env, blk, types, ctors, recs)
 
 verify withParams
-    withParams(Option.None, Unit, Check.State.envEmpty(), Check.Blk.start([], 0, [], 0), [], [], [], []) => Result.Ok({})
+    withParams(Syntax.Plain, Unit, Check.State.envEmpty(), Check.Blk.start([], 0, [], 0), [], [], [], []) => Result.Ok({})
 
 verify fromFirst
-    fromFirst(Option.None, Check.State.envEmpty(), IndType(head = Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), numParams = 0, numIndices = 0, all = [], ctors = [], numNested = 0, isRec = false, isUnsafe = false, isReflexive = Option.Some(false), flags = Option.None), [], [], [], []) => Result.Ok({})
+    fromFirst(Syntax.Plain, Check.State.envEmpty(), IndType(head = Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), numParams = 0, numIndices = 0, all = [], ctors = [], numNested = 0, isRec = false, isUnsafe = false, isReflexive = Option.Some(false), flags = Option.None), [], [], [], []) => Result.Ok({})
 
 fn afterUniform(u: Unit, env: Env, blk: Blk, types: List<IndType>, ctors: List<Ctor>, recs: List<Rec>) -> Result<Map<Name, Const>, Fail>
     ? "Runs the kernel's steps, then compares with the export."
@@ -91,7 +91,7 @@ fn afterUniform(u: Unit, env: Env, blk: Blk, types: List<IndType>, ctors: List<C
 verify afterUniform
     afterUniform(Unit, Check.State.envEmpty(), Check.Blk.start([], 0, [], 0), [], [], []) => Result.Ok({})
 
-fn nestedPath(syntax: Option<Map<Name, Expr>>, u: Unit, env: Env, blk: Blk, types: List<IndType>, ctors: List<Ctor>, recs: List<Rec>) -> Result<Map<Name, Const>, Fail>
+fn nestedPath(syntax: Syntax, u: Unit, env: Env, blk: Blk, types: List<IndType>, ctors: List<Ctor>, recs: List<Rec>) -> Result<Map<Name, Const>, Fail>
     ? "Auxiliary types for the nested occurrences, the enlarged block checked, then restored and compared."
     ns = Check.Nested.eliminate(syntax, env, blk)?
     auxEnv = steps(env, Blk.update(Check.Blk.start(blk.lparams, blk.nparams, ns.types, List.len(ns.aux)), reflexive = blk.reflexive))?
@@ -99,7 +99,7 @@ fn nestedPath(syntax: Option<Map<Name, Expr>>, u: Unit, env: Env, blk: Blk, type
     compared(compareAll(newEnv, types, ctors, recs)?, newEnv)
 
 verify nestedPath
-    nestedPath(Option.None, Unit, Check.State.envEmpty(), Check.Blk.start([], 0, [], 0), [], [], []) == Result.Err(Fail.Reject("x")) => false
+    nestedPath(Syntax.Plain, Unit, Check.State.envEmpty(), Check.Blk.start([], 0, [], 0), [], [], []) == Result.Err(Fail.Reject("x")) => false
 
 fn compared(u: Unit, env: Map<Name, Const>) -> Result<Map<Name, Const>, Fail>
     ? "The environment once everything matched."

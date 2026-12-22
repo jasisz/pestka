@@ -8,7 +8,7 @@ module Main
         "checked instead: checked: <names> (subset; ...), 0; rejected and"
         "declined as before; index invalid: <why>, 2, which is no verdict on"
         "the file."
-    depends [Core.Names, Core.Exprs, Core.Decls, Check.State, Check.Decl, Check.NatOps, Check.Queue, Runs, Work, Wait, Kompot, Export.Stream, Export.Tables, Export.Susz, Export.Pack]
+    depends [Core.Names, Core.Exprs, Core.Decls, Check.State, Check.Decl, Check.NatOps, Check.Queue, Runs, Work, Wait, Kompot, Export.Stream, Export.Binders, Export.Tables, Export.Susz, Export.Pack]
     effects [Args.get, Console.error, Console.print, Disk.readBytesAt, Disk.size, Disk.writeBytes, Disk.appendBytes, Time.unixMs, Runs.begin, Runs.take, Work.cancel, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.begin, Kompot.end]
 
 record Verdict
@@ -39,43 +39,97 @@ fn natOps(path: String, o: Outcome) -> Held
     ? "Diagnostic only. Report which definitions passed, without a verdict on the export."
     ! [Console.error, Console.print, Disk.readBytesAt, Disk.size, Time.unixMs]
     match o
-        Outcome.Read(p) -> Held(verdict = Verdict(code = printed(Check.NatOps.summary(admitted(path, p.decls, List.take(p.decls, Check.Decl.natPrefix(p.decls, 0, 0))).run.env), 0), held = Option.None), input = Option.Some(o))
+        Outcome.Read(p) -> Held(verdict = Verdict(code = printed(Check.NatOps.summary(admitted(path, p, false, List.take(p.decls, Check.Decl.natPrefix(p.decls, 0, 0))).run.env), 0), held = Option.None), input = Option.Some(o))
         Outcome.Rejected(why) -> statusOnly(rejected(why))
         Outcome.Declined(why) -> statusOnly(declined(why))
         Outcome.IndexInvalid(why) -> statusOnly(declined(why))
 
-fn admitted(path: String, all: List<Decl>, ds: List<Decl>) -> Check.Decl.Admitted
-    ? "Build the prefix once. Only an ambiguous nested occurrence needs the file again, from the pinned path in Kompot mode."
-    ! [Console.error, Disk.readBytesAt, Disk.size, Time.unixMs]
-    a = Check.Decl.admitAll(Option.None, Check.Decl.initialRun(all), ds)
+fn admitted(path: String, p: Parsed, say: Bool, ds: List<Decl>) -> Check.Decl.Admitted
+    ? "Try the ordinary terms first. Only unresolved binder origins require file offsets."
+    ! [Console.error, Disk.readBytesAt, Time.unixMs]
+    a = Check.Decl.admitAll(Syntax.Plain, Check.Decl.initialRun(p.decls), ds)
     match a.failure
-        Option.Some(Fail.NeedBinders) -> resumedBlock(a, ds, binderSource(path, List.len(ds)))
+        Option.Some(Fail.NeedBinders) -> match p.locations.points
+            [] -> directBinders(a, ds, Export.Stream.readBinders(path))
+            _ -> blockAt(Export.Binders.source(path, p.locations), say, a, List.drop(ds, a.at))
         _ -> a
 
 verify admitted
-    admitted("", [], []).at => 0
+    admitted("", Export.Tables.finish(Export.Tables.empty()), false, []).at => 0
 
-fn binderSource(path: String, count: Int) -> Result<Map<Name, Expr>, String>
-    ? "Read MAIN or the original ndjson lines. Release all but the constructor types before retrying the block."
-    ! [Disk.readBytesAt, Disk.size]
-    source = match Export.Susz.isSusz(path)
-        true -> Export.Susz.readBinders(path, count)
-        false -> Export.Stream.readBinders(path)
-    match source
-        Outcome.Read(p) -> Result.Ok(constructorTypes(p.decls, {}))
-        Outcome.Rejected(m) -> Result.Err(m)
-        Outcome.Declined(m) -> Result.Err(m)
-        Outcome.IndexInvalid(m) -> Result.Err(m)
-
-fn resumedBlock(a: Check.Decl.Admitted, ds: List<Decl>, source: Result<Map<Name, Expr>, String>) -> Check.Decl.Admitted
-    ? "Retry from the same declaration. The workers receive no notes."
+fn directBinders(a: Check.Decl.Admitted, ds: List<Decl>, o: Outcome) -> Check.Decl.Admitted
+    ? "Only the legacy line reader fallback for an unpackable ndjson file lacks MAIN offsets."
     ! [Console.error, Disk.readBytesAt, Time.unixMs]
-    match source
-        Result.Ok(types) -> Check.Decl.admitAll(Option.Some(types), a.run, List.drop(ds, a.at))
-        Result.Err(m) -> Check.Decl.Admitted.update(a, failure = Option.Some(Fail.Decline("cannot reread binders: {m}")))
+    match o
+        Outcome.Read(p) -> directRetry(a, ds, Syntax.Named(constructorTypes(p.decls, {})))
+        Outcome.Rejected(m) -> missing(a, m)
+        Outcome.Declined(m) -> missing(a, m)
+        Outcome.IndexInvalid(m) -> missing(a, m)
 
-verify resumedBlock
-    resumedBlock(Check.Decl.admit([]), [], Result.Err("error")).failure => Option.Some(Fail.Decline("cannot reread binders: error"))
+fn directRetry(a: Check.Decl.Admitted, ds: List<Decl>, syntax: Syntax) -> Check.Decl.Admitted
+    ? "Use the same line reading for every later block that asks."
+    ! [Console.error, Disk.readBytesAt, Time.unixMs]
+    r = Check.Decl.admitAll(syntax, a.run, List.drop(ds, a.at))
+    match r.failure
+        Option.Some(Fail.NeedBinders([])) -> directRetry(r, ds, syntax)
+        Option.Some(Fail.NeedBinders) -> missing(r, "missing constructor on second reading")
+        _ -> r
+
+fn missing(a: Check.Decl.Admitted, m: String) -> Check.Decl.Admitted
+    ? "Missing syntax cannot mean anonymous."
+    Check.Decl.Admitted.update(a, failure = Option.Some(Fail.Decline("cannot reread binders: {m}")))
+
+verify missing
+    missing(Check.Decl.Admitted(run = Check.Decl.initialRun([]), failure = Option.None, at = 0), "error").failure => Option.Some(Fail.Decline("cannot reread binders: error"))
+
+fn blockAt(s: Export.Binders.Source, say: Bool, a: Check.Decl.Admitted, ds: List<Decl>) -> Check.Decl.Admitted
+    ? "Try origin records for just this block. Earlier containers are requested when copied."
+    ! [Console.error, Disk.readBytesAt, Time.unixMs]
+    match ds
+        [Decl.Induct(_, cs, _), .._] -> retry(s, say, a, ds, Export.Binders.load(s, Check.Decl.ctorNames(cs, []), Export.Binders.empty(false)))
+        _ -> missing(a, "expected an inductive block")
+
+fn retry(s: Export.Binders.Source, say: Bool, a: Check.Decl.Admitted, ds: List<Decl>, r: Result<Notes, String>) -> Check.Decl.Admitted
+    ? "Resume at the same declaration. On success admission drops the notes before the next declaration."
+    ! [Console.error, Disk.readBytesAt, Time.unixMs]
+    match r
+        Result.Err(m) -> missing(a, m)
+        Result.Ok(notes) -> resumed(s, say, a.at, ds, notes, Check.Decl.admitAll(syntaxOf(notes), a.run, ds))
+
+fn syntaxOf(notes: Notes) -> Syntax
+    ? "A pass uses one kind of label throughout."
+    match notes.named
+        true -> Syntax.Named(notes.types)
+        false -> Syntax.Records(notes.types)
+
+verify syntaxOf
+    syntaxOf(Export.Binders.empty(false)) => Syntax.Records({})
+    syntaxOf(Export.Binders.empty(true)) => Syntax.Named({})
+
+fn resumed(s: Export.Binders.Source, say: Bool, at: Int, ds: List<Decl>, notes: Notes, a: Check.Decl.Admitted) -> Check.Decl.Admitted
+    ? "A missing container extends this pass. A tie between different records needs the actual names. A later block starts afresh."
+    ! [Console.error, Disk.readBytesAt, Time.unixMs]
+    reported(say, at, notes, a)
+    match a.failure
+        Option.Some(Fail.NeedBinders(ns)) -> match at == a.at
+            false -> blockAt(s, say, a, List.drop(ds, a.at - at))
+            true -> match ns
+                [] -> retry(s, say, a, ds, Export.Binders.load(s, Map.keys(notes.types), Export.Binders.withNames(notes)))
+                _ -> retry(s, say, a, ds, Export.Binders.load(s, ns, notes))
+        _ -> a
+
+fn reported(say: Bool, at: Int, notes: Notes, a: Check.Decl.Admitted) -> Unit
+    ? "With --progress report one total for a pass, after the last requested container."
+    ! [Console.error]
+    more = match a.failure
+        Option.Some(Fail.NeedBinders([_, .._])) -> at == a.at
+        _ -> false
+    kind = match notes.named
+        true -> "names"
+        false -> "origins"
+    match Bool.and(say, Bool.not(more))
+        true -> Console.error("progress: nested {kind} at {at}, {Map.len(notes.types)} constructors, {notes.bytes} bytes")
+        false -> Unit
 
 fn constructorTypes(ds: List<Decl>, acc: Map<Name, Expr>) -> Map<Name, Expr>
     ? "The input constructors of this block and of any earlier container it can copy."
@@ -259,7 +313,7 @@ fn partSummary(path: String, p: Parsed, names: List<String>, workers: Int, memor
     Console.print("subset: {List.len(p.targets)} declarations asked for; the first {List.len(p.decls)} declarations of the file read")
     match Check.Decl.skippedAmong(p.decls, p.targets, 0, [])
         [n, .._] -> Verdict(code = declined("{Core.Names.render(n)} is unsafe or partial, which Pestka does not check"), held = Option.None)
-        [] -> partChecked(Check.Queue.checkPart(Check.Decl.planPart(admitted(path, p.decls, p.decls), p.decls, p.targets, workers, memory, say), workers, p.allPlaced, dealt), names, List.len(p.targets))
+        [] -> partChecked(Check.Queue.checkPart(Check.Decl.planPart(admitted(path, p, say, p.decls), p.decls, p.targets, workers, memory, say), workers, p.allPlaced, dealt), names, List.len(p.targets))
 
 fn partChecked(c: Check.Decl.Part, names: List<String>, n: Int) -> Verdict
     ? "The subset verdict, with what checking found held to the end (FactsHeldToExit)."
@@ -456,7 +510,7 @@ fn summary(path: String, p: Parsed, workers: Int, memory: Memory, always: Bool, 
     ! [Console.error, Console.print, Disk.readBytesAt, Disk.size, Time.unixMs, Runs.begin, Runs.take, Work.cancel, Wait.poll]
     Console.print("constants {p.constants}, declarations {List.len(p.decls)}, names {p.names}, levels {p.levels}, expressions {p.exprs}")
     shown(show, p.allPlaced)
-    plan = Check.Decl.planned(admitted(path, p.decls, p.decls), p.decls, workers, memory, p.allPlaced, always, say)
+    plan = Check.Decl.planned(admitted(path, p, say, p.decls), p.decls, workers, memory, p.allPlaced, always, say)
     c = Check.Queue.checkHeld(plan, workers, p.allPlaced, dealt)
     Verdict(code = verdict(c.run), held = Option.Some(c))
 
@@ -665,7 +719,7 @@ fn kompotSummary(p: Parsed, path: String, workers: Int, memory: Memory, always: 
     ! [Console.error, Console.print, Disk.readBytesAt, Disk.size, Time.unixMs, Runs.begin, Runs.take, Work.cancel, Wait.poll, Kompot.brew, Kompot.drink, Kompot.carriedFrom, Kompot.end]
     Console.print("constants {p.constants}, declarations {List.len(p.decls)}, names {p.names}, levels {p.levels}, expressions {p.exprs}")
     t = constTable(p.decls, 0, 0, {}, [], [], [])
-    plan = Check.Decl.planned(admitted(path, p.decls, p.decls), p.decls, workers, memory, p.allPlaced, always, say)
+    plan = Check.Decl.planned(admitted(path, p, say, p.decls), p.decls, workers, memory, p.allPlaced, always, say)
     settings = producerSettings(memory, plan.admitted.run.env)
     match k.drink == ""
         true -> brewed(p, path, workers, settings, plan, k, t)

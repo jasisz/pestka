@@ -129,6 +129,21 @@ disagreement ends the check as `index invalid`. A name INDEX does not hold
 is `not found`. Pestka cannot tell an INDEX that leaves a name out from a
 file without that name, short of reading all of MAIN.
 
+## Binder names in nested types
+
+Two nested occurrences share an auxiliary type only if their parameters
+agree, including binder names and annotations. Copies of the same binder
+in a constructor already agree. For different positions Pestka follows
+MAIN references from the constructor types of the block and its containers.
+Two references to one record settle the comparison there. Only distinct
+records that might agree require looking up names.
+
+Pestka saves offsets every 1024 records while reading MAIN. Records larger
+than 8192 bytes have their own boundaries. This works even without INDEX.
+With `--progress`, `nested origins` and `nested names` report the declaration
+index (starting at zero), constructor count and additional bytes read in
+each pass. The second pass can reuse pages from the first.
+
 ## Checking order
 
 Pestka may check declarations out of file order, grouped by namespace, which

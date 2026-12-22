@@ -1,0 +1,353 @@
+module Binders
+    intent =
+        "Recover binder origins for a single nested block. Follow the"
+        "constructor type's MAIN references beside its already checked"
+        "syntax. Leaves stay as they were. Only a comparison of distinct"
+        "origins needs name records, including their prefixes."
+    exposes [Source, Notes, source, empty, withNames, load]
+    depends [Bytes, Core.Names, Core.Exprs, Export.Tables, Export.Susz, Export.Split]
+    effects [Disk.readBytesAt]
+
+record Source
+    path: String
+    front: Bytes
+    stop: Int
+    points: Vector<Point>
+    roots: Map<Name, Root>
+
+record Page
+    b: Bytes
+    names: Vector<Pos>
+    exprs: Vector<Pos>
+
+record Notes
+    named: Bool
+    types: Map<Name, Expr>
+    terms: Map<Int, Expr>
+    names: Map<Int, Name>
+    pages: Map<Int, Page>
+    bytes: Int
+
+record Here
+    b: Bytes
+    p: Pos
+    notes: Notes
+
+record Term
+    e: Expr
+    notes: Notes
+
+record Label
+    name: Name
+    info: Binder
+    notes: Notes
+
+fn source(path: String, loc: Locations) -> Source
+    ? "Only a block that needs file positions builds the search tables."
+    Source(path = path, front = loc.front, stop = loc.stop, points = Vector.fromList(List.reverse(loc.points)), roots = rootsOf(loc.roots, {}))
+
+verify source
+    source("", Export.Tables.finish(Export.Tables.empty()).locations).stop => 0
+
+fn rootsOf(xs: List<Root>, acc: Map<Name, Root>) -> Map<Name, Root>
+    ? "The first reading checked uniqueness of constructor names."
+    match xs
+        [] -> acc
+        [r, ..rest] -> rootsOf(rest, Map.set(acc, r.name, r))
+
+verify rootsOf
+    rootsOf([], {}) => {}
+
+fn empty(named: Bool) -> Notes
+    ? "Record numbers and real names belong to separate comparisons."
+    Notes(named = named, types = {}, terms = {}, names = {0 => Core.Names.anon()}, pages = {}, bytes = 0)
+
+verify empty
+    empty(false).types => {}
+
+fn withNames(n: Notes) -> Notes
+    ? "Reuse the pages, discarding the terms that carry record numbers. Count only newly fetched bytes."
+    Notes.update(empty(true), pages = n.pages)
+
+verify withNames
+    withNames(empty(false)) => empty(true)
+
+fn load(s: Source, ns: List<Name>, notes: Notes) -> Result<Notes, String>
+    ? "The constructors of this block or a container it has reached."
+    ! [Disk.readBytesAt]
+    match ns
+        [] -> Result.Ok(notes)
+        [n, ..rest] -> match Map.get(s.roots, n)
+            Option.None -> Result.Err("missing constructor '{Core.Names.render(n)}'")
+            Option.Some(r) -> load(s, rest, kept(n, term(s, r.id, r.ty, notes)?))
+
+verify load
+    load(source("", Export.Tables.finish(Export.Tables.empty()).locations), [Core.Names.anon()], empty(false)) => Result.Err("missing constructor '[anonymous]'")
+    load(source("", Export.Tables.finish(Export.Tables.empty()).locations), [], empty(false)) => Result.Ok(empty(false))
+
+fn kept(n: Name, t: Term) -> Notes
+    ? "A constructor and all the subterms visited for it."
+    Notes.update(t.notes, types = Map.set(t.notes.types, n, t.e))
+
+verify kept
+    Map.len(kept(Core.Names.anon(), Term(e = Core.Exprs.bvar(0), notes = empty(false))).types) => 1
+
+fn before(points: Vector<Point>, name: Bool, id: Int, lo: Int, hi: Int) -> Int
+    ? "Last checkpoint whose next id of this kind is at most id. Some pages have no records of the requested kind."
+    match lo + 1 >= hi
+        true -> lo
+        false -> nearer(points, name, id, lo, hi, Int.div(lo + hi, 2))
+
+fn nearer(points: Vector<Point>, name: Bool, id: Int, lo: Int, hi: Int, mid: Int) -> Int
+    ? "Narrow the search to one side of mid."
+    match Vector.get(points, mid)
+        Option.None -> -1
+        Option.Some(p) -> match reached(p, name, id)
+            true -> before(points, name, id, mid, hi)
+            false -> before(points, name, id, lo, mid)
+
+verify nearer
+    nearer(Vector.fromList([Point(offset = 16, name = 1, expr = 0)]), false, 0, -1, 1, 0) => 0
+    nearer(Vector.fromList([Point(offset = 16, name = 1, expr = 0)]), true, 0, -1, 1, 0) => -1
+
+fn reached(p: Point, name: Bool, id: Int) -> Bool
+    ? "The first id in this interval is no later than the one sought."
+    match name
+        true -> p.name <= id
+        false -> p.expr <= id
+
+verify reached
+    reached(Point(offset = 16, name = 1, expr = 0), true, 0) => false
+    reached(Point(offset = 16, name = 1, expr = 0), false, 0) => true
+
+verify before
+    before(Vector.fromList([Point(offset = 16, name = 1, expr = 0), Point(offset = 20, name = 1, expr = 3)]), true, 1, -1, 2) => 1
+    before(Vector.fromList([Point(offset = 16, name = 1, expr = 0), Point(offset = 20, name = 1, expr = 3)]), false, 2, -1, 2) => 0
+
+fn locate(s: Source, name: Bool, id: Int, notes: Notes) -> Result<Here, String>
+    ? "Seek by the two dense counters of the first reading. No declaration index or proof bytes are needed."
+    ! [Disk.readBytesAt]
+    k = before(s.points, name, id, -1, Vector.len(s.points))
+    match Vector.get(s.points, k)
+        Option.None -> Result.Err("missing MAIN offset for {id}")
+        Option.Some(p) -> match Map.get(notes.pages, k)
+            Option.Some(page) -> found(page, p, name, id, notes)
+            Option.None -> loaded(pageAt(s, k, p)?, p, k, name, id, notes)
+
+verify locate
+    locate(source("", Export.Tables.finish(Export.Tables.empty()).locations), false, 1, empty(false)) => Result.Err("missing MAIN offset for 1")
+
+fn pageAt(s: Source, k: Int, p: Point) -> Result<Page, String>
+    ? "Read one interval between record boundaries, or use those bytes of the in-memory image."
+    ! [Disk.readBytesAt]
+    stop = match Vector.get(s.points, k + 1)
+        Option.None -> s.stop
+        Option.Some(q) -> q.offset
+    n = stop - p.offset
+    b = match Bytes.len(s.front) == 0
+        true -> Disk.readBytesAt(s.path, p.offset, n)?
+        false -> Bytes.take(Bytes.drop(s.front, p.offset), n)
+    match Bytes.len(b) == n
+        true -> offsets(b, Export.Susz.posAt(0), [], [])
+        false -> Result.Err("short MAIN interval at {p.offset}")
+
+fn loaded(page: Page, p: Point, k: Int, name: Bool, id: Int, notes: Notes) -> Result<Here, String>
+    ? "Keep a few recent pages. The term memo, independent of page eviction, keeps sharing across distant references."
+    cache = match Map.len(notes.pages) >= 8
+        true -> {}
+        false -> notes.pages
+    found(page, p, name, id, Notes.update(notes, pages = Map.set(cache, k, page), bytes = notes.bytes + Bytes.len(page.b)))
+
+fn found(page: Page, p: Point, name: Bool, id: Int, notes: Notes) -> Result<Here, String>
+    ? "The record of this kind at id, starting with its tag."
+    slot = match name
+        true -> Vector.get(page.names, id - p.name)
+        false -> Vector.get(page.exprs, id - p.expr)
+    match slot
+        Option.None -> Result.Err("missing MAIN record {id}")
+        Option.Some(at) -> Result.Ok(Here(b = page.b, p = at, notes = notes))
+
+fn examplePage() -> Page
+    ? "One sort and no name records."
+    Page(b = Bytes.fromList([8, 0]), names = Vector.fromList([]), exprs = Vector.fromList([Export.Susz.posAt(0)]))
+
+verify examplePage
+    Bytes.len(examplePage().b) => 2
+
+verify loaded
+    loaded(examplePage(), Point(offset = 16, name = 1, expr = 3), 0, false, 3, empty(false)) => Result.Ok(Here(b = Bytes.fromList([8, 0]), p = Export.Susz.posAt(0), notes = Notes.update(empty(false), pages = {0 => examplePage()}, bytes = 2)))
+    loaded(examplePage(), Point(offset = 16, name = 1, expr = 3), 0, true, 1, empty(false)) => Result.Err("missing MAIN record 1")
+
+verify found
+    found(examplePage(), Point(offset = 16, name = 1, expr = 3), false, 3, empty(false)) => Result.Ok(Here(b = Bytes.fromList([8, 0]), p = Export.Susz.posAt(0), notes = empty(false)))
+    found(examplePage(), Point(offset = 16, name = 1, expr = 3), false, 4, empty(false)) => Result.Err("missing MAIN record 4")
+
+fn offsets(b: Bytes, p: Pos, ns: List<Pos>, es: List<Pos>) -> Result<Page, String>
+    ? "Index this short stretch of validated MAIN without building any of its terms."
+    i = Export.Susz.place(p)
+    match i == Bytes.len(b)
+        true -> Result.Ok(Page(b = b, names = Vector.fromList(List.reverse(ns)), exprs = Vector.fromList(List.reverse(es))))
+        false -> advanced(b, p, ns, es, Export.Susz.octetAt(b, p), Export.Split.pastMain(b, p))
+
+fn advanced(b: Bytes, p: Pos, ns: List<Pos>, es: List<Pos>, tag: Int, q: Pos) -> Result<Page, String>
+    ? "References count only records of their own kind. Frontier entries do not advance either counter."
+    match Bool.or(Export.Susz.place(q) <= Export.Susz.place(p), Export.Susz.place(q) > Bytes.len(b))
+        true -> Result.Err("MAIN record changed on second reading")
+        false -> match tag
+            1 -> offsets(b, q, List.prepend(p, ns), es)
+            2 -> offsets(b, q, List.prepend(p, ns), es)
+            18 -> offsets(b, q, ns, es)
+            19 -> offsets(b, q, ns, es)
+            _ -> match tag >= 7
+                true -> offsets(b, q, ns, List.prepend(p, es))
+                false -> offsets(b, q, ns, es)
+
+verify advanced
+    advanced(Bytes.fromList([8, 0]), Export.Susz.posAt(0), [], [], 8, Export.Susz.posAt(2)) => Result.Ok(examplePage())
+    advanced(Bytes.fromList([8]), Export.Susz.posAt(0), [], [], 8, Export.Susz.posAt(2)) => Result.Err("MAIN record changed on second reading")
+
+verify offsets
+    offsets(Bytes.fromList([1, 0, 1, 97, 8, 0, 19, 2, 1, 10, 1, 1]), Export.Susz.posAt(0), [], []) => Result.Ok(Page(b = Bytes.fromList([1, 0, 1, 97, 8, 0, 19, 2, 1, 10, 1, 1]), names = Vector.fromList([Export.Susz.posAt(0)]), exprs = Vector.fromList([Export.Susz.posAt(4), Export.Susz.posAt(9)])))
+    offsets(Bytes.fromList([10]), Export.Susz.posAt(0), [], []) => Result.Err("MAIN record changed on second reading")
+
+fn term(s: Source, id: Int, e: Expr, notes: Notes) -> Result<Term, String>
+    ? "Every reference goes to an earlier id. Leaves have no binder to annotate."
+    ! [Disk.readBytesAt]
+    match Map.get(notes.terms, id)
+        Option.Some(t) -> Result.Ok(Term(e = t, notes = notes))
+        Option.None -> match e
+            Expr.App -> saved(id, compound(s, id, e, locate(s, false, id, notes)?)?)
+            Expr.Pi -> saved(id, compound(s, id, e, locate(s, false, id, notes)?)?)
+            Expr.Lam -> saved(id, compound(s, id, e, locate(s, false, id, notes)?)?)
+            Expr.Let -> saved(id, compound(s, id, e, locate(s, false, id, notes)?)?)
+            Expr.Proj -> saved(id, compound(s, id, e, locate(s, false, id, notes)?)?)
+            _ -> Result.Ok(Term(e = e, notes = notes))
+
+verify term
+    term(source("", Export.Tables.finish(Export.Tables.empty()).locations), 0, Core.Exprs.bvar(0), empty(false)) => Result.Ok(Term(e = Core.Exprs.bvar(0), notes = empty(false)))
+
+fn saved(id: Int, t: Term) -> Result<Term, String>
+    ? "The memo key is a source record number. Equal ordinary terms may carry different names."
+    Result.Ok(Term.update(t, notes = Notes.update(t.notes, terms = Map.set(t.notes.terms, id, t.e))))
+
+fn ref(id: Int, d: At) -> Result<Int, String>
+    ? "Absolute id of a strictly earlier expression."
+    match Bool.and(Export.Susz.place(d.at) >= 0, Bool.and(d.value > 0, d.value <= id))
+        true -> Result.Ok(id - d.value)
+        false -> Result.Err("bad MAIN reference at expression {id}")
+
+verify ref
+    ref(3, At(value = 2, at = Export.Susz.posAt(7))) => Result.Ok(1)
+    ref(3, At(value = 0, at = Export.Susz.posAt(7))) => Result.Err("bad MAIN reference at expression 3")
+
+fn compound(s: Source, id: Int, e: Expr, h: Here) -> Result<Term, String>
+    ? "Use the same tags and varints as the first pass. The original expression supplies levels, literal values and projection names."
+    ! [Disk.readBytesAt]
+    tag = Export.Susz.octetAt(h.b, h.p)
+    a = Export.Susz.vAt(h.b, Export.Susz.ahead1(h.p))
+    b = Export.Susz.vAt(h.b, a.at)
+    match e
+        Expr.App(_, f, x) -> match tag == 10
+            true -> applied(s, term(s, ref(id, a)?, f, h.notes)?, ref(id, b)?, x)
+            false -> Result.Err("changed application")
+        Expr.Pi(_, t, x) -> binder(s, h, tag, 12, id, t, x)
+        Expr.Lam(_, t, x) -> binder(s, h, tag, 11, id, t, x)
+        Expr.Let(_, nd, t, v, x) -> letTerm(s, h, tag, id, nd, t, v, x)
+        Expr.Proj(_, n, k, x) -> match tag == 16
+            true -> projected(n, k, term(s, ref(id, Export.Susz.vAt(h.b, b.at))?, x, h.notes)?)
+            false -> Result.Err("changed projection")
+        _ -> Result.Err("expected a compound term")
+
+fn applied(s: Source, f: Term, id: Int, x: Expr) -> Result<Term, String>
+    ? "The argument after the function."
+    ! [Disk.readBytesAt]
+    a = term(s, id, x, f.notes)?
+    Result.Ok(Term.update(a, e = Core.Exprs.app(f.e, a.e)))
+
+fn projected(n: Name, k: Int, x: Term) -> Result<Term, String>
+    ? "Preserve the projection."
+    Result.Ok(Term.update(x, e = Core.Exprs.proj(n, k, x.e)))
+
+fn binder(s: Source, h: Here, tag: Int, expected: Int, id: Int, t: Expr, x: Expr) -> Result<Term, String>
+    ? "A lambda or Pi. Record identity alone suffices until distinct records need comparing."
+    ! [Disk.readBytesAt]
+    n = Export.Susz.vAt(h.b, Export.Susz.ahead2(h.p))
+    d = Export.Susz.vAt(h.b, n.at)
+    b = Export.Susz.vAt(h.b, d.at)
+    match tag == expected
+        false -> Result.Err("changed binder")
+        true -> match Export.Susz.binderInfo(Export.Susz.octetAt(h.b, Export.Susz.ahead1(h.p)))
+            Option.None -> Result.Err("changed binder info")
+            Option.Some(bi) -> bound(s, label(s, h.notes, id, n, bi)?, expected, ref(id, d)?, t, ref(id, b)?, x)
+
+fn bound(s: Source, l: Label, tag: Int, ti: Int, t: Expr, xi: Int, x: Expr) -> Result<Term, String>
+    ? "Attach the label to the domain before opening anything."
+    ! [Disk.readBytesAt]
+    d = term(s, ti, t, l.notes)?
+    b = term(s, xi, x, d.notes)?
+    ty = Core.Exprs.notedDomain(l.name, l.info, d.e)
+    match tag == 11
+        true -> Result.Ok(Term.update(b, e = Core.Exprs.lam(l.name, ty, b.e, l.info)))
+        false -> Result.Ok(Term.update(b, e = Core.Exprs.pi(l.name, ty, b.e, l.info)))
+
+fn letTerm(s: Source, h: Here, tag: Int, id: Int, nd: Bool, t: Expr, v: Expr, x: Expr) -> Result<Term, String>
+    ? "The let name matters to grouping and nondep also matters to replay."
+    ! [Disk.readBytesAt]
+    n = Export.Susz.vAt(h.b, Export.Susz.ahead1(h.p))
+    d = Export.Susz.vAt(h.b, n.at)
+    a = Export.Susz.vAt(h.b, d.at)
+    b = Export.Susz.vAt(h.b, a.at)
+    match Bool.or(Bool.and(tag == 13, Bool.not(nd)), Bool.and(tag == 21, nd))
+        false -> Result.Err("changed let")
+        true -> letBody(s, label(s, h.notes, id, n, Binder.Default)?, ref(id, d)?, t, ref(id, a)?, v, ref(id, b)?, x, nd)
+
+fn letBody(s: Source, l: Label, ti: Int, t: Expr, vi: Int, v: Expr, xi: Int, x: Expr, nd: Bool) -> Result<Term, String>
+    ? "The annotated type, value and body in order."
+    ! [Disk.readBytesAt]
+    d = term(s, ti, t, l.notes)?
+    a = term(s, vi, v, d.notes)?
+    b = term(s, xi, x, a.notes)?
+    Result.Ok(Term.update(b, e = Core.Exprs.letWith(l.name, Core.Exprs.notedDomain(l.name, l.info, d.e), a.e, b.e, nd)))
+
+fn label(s: Source, notes: Notes, id: Int, n: At, bi: Binder) -> Result<Label, String>
+    ? "No name table access in the record pass, not even for anonymous binders."
+    ! [Disk.readBytesAt]
+    match notes.named
+        false -> Result.Ok(Label(name = Core.Names.num(Core.Names.anon(), id), info = bi, notes = notes))
+        true -> nameAt(s, notes, n.value, bi)
+
+fn nameAt(s: Source, notes: Notes, id: Int, bi: Binder) -> Result<Label, String>
+    ? "Name ids need not be canonical. Compare the actual components."
+    ! [Disk.readBytesAt]
+    match Map.get(notes.names, id)
+        Option.Some(n) -> Result.Ok(Label(name = n, info = bi, notes = notes))
+        Option.None -> component(s, locate(s, true, id, notes)?, id, bi)
+
+verify nameAt
+    nameAt(source("", Export.Tables.finish(Export.Tables.empty()).locations), empty(true), 0, Binder.Default) => Result.Ok(Label(name = Core.Names.anon(), info = Binder.Default, notes = empty(true)))
+
+fn component(s: Source, h: Here, id: Int, bi: Binder) -> Result<Label, String>
+    ? "Names use absolute prefix ids."
+    ! [Disk.readBytesAt]
+    pre = Export.Susz.vAt(h.b, Export.Susz.ahead1(h.p))
+    k = Export.Susz.vAt(h.b, pre.at)
+    match Bool.and(pre.value < id, Export.Susz.place(k.at) >= 0)
+        false -> Result.Err("changed name prefix")
+        true -> extended(h.b, Export.Susz.octetAt(h.b, h.p), id, k, nameAt(s, h.notes, pre.value, bi)?)
+
+fn extended(b: Bytes, tag: Int, id: Int, k: At, base: Label) -> Result<Label, String>
+    ? "Keep a prefix shared by any later names."
+    match tag
+        2 -> rememberName(base, id, Core.Names.num(base.name, k.value))
+        1 -> match Export.Susz.inChunk(b, k)
+            true -> rememberName(base, id, Core.Names.str(base.name, Export.Susz.textAt(b, k)?))
+            false -> Result.Err("short name component")
+        _ -> Result.Err("changed name tag")
+
+verify extended
+    extended(Bytes.fromList([1, 0, 1, 97]), 1, 1, At(value = 1, at = Export.Susz.posAt(3)), Label(name = Core.Names.anon(), info = Binder.Implicit, notes = empty(true))) => Result.Ok(Label(name = Core.Names.str(Core.Names.anon(), "a"), info = Binder.Implicit, notes = Notes.update(empty(true), names = {0 => Core.Names.anon(), 1 => Core.Names.str(Core.Names.anon(), "a")})))
+    extended(Bytes.fromList([1, 0, 1]), 1, 1, At(value = 1, at = Export.Susz.posAt(3)), Label(name = Core.Names.anon(), info = Binder.Default, notes = empty(true))) => Result.Err("short name component")
+
+fn rememberName(base: Label, id: Int, n: Name) -> Result<Label, String>
+    ? "Remember the name only. The binder annotation belongs to the occurrence."
+    Result.Ok(Label(name = n, info = base.info, notes = Notes.update(base.notes, names = Map.set(base.notes.names, id, n))))

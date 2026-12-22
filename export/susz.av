@@ -17,7 +17,7 @@ module Susz
         "not depend on them. A subset check (readPart) reads INDEX to find"
         "the declarations asked for, reads MAIN only up to the last of them"
         "and holds every INDEX entry it relies on to the records."
-    exposes [isSusz, readBinders, readFile, readImage, readPart, planOf, Plan, Ask, Image, At, vAt, posAt, place, ahead, ahead1, ahead2, octetAt]
+    exposes [isSusz, binderInfo, textAt, inChunk, readFile, readImage, readPart, planOf, Plan, Ask, Image, At, vAt, posAt, place, ahead, ahead1, ahead2, octetAt]
     exposes opaque [Pos]
     depends [Bytes, Core.Names, Core.Exprs, Core.Decls, Core.Lazy, Export.Tables, Export.Items, Export.Declarations, Export.Stream]
     effects [Disk.readBytesAt, Disk.size]
@@ -73,6 +73,7 @@ verify marginBytes
     marginBytes() > 0 => true
 
 record Rd
+    points: List<Point>
     src: Src
     b: Bytes
     base: Int
@@ -191,7 +192,7 @@ decision BytesFromFileOrMemory
         "image is two runs of bytes, the header and MAIN first and the other"
         "sections and the trailer after, read as one file: the PROOFS"
         "section a reader keeps is in the second run, so MAIN's bytes are"
-        "freed once it is read, as a file's chunks are."
+        "available for sparse access to binder records (SparseMainOffsets)."
     chosen = "BytesFromFileOrMemory"
     rejected = ["ReaderPerSource", "ImageAsOneRun"]
     impacts = [Src, Image, bytesAt, sizeOf, readFile, readImage]
@@ -204,7 +205,6 @@ type Src
     File(String)
     Memory(Image)
     Part(String, Plan)
-    Binders(String, Int)
 
 fn sizeOf(src: Src) -> Result<Int, String>
     ? "How many bytes the source holds (BytesFromFileOrMemory)."
@@ -213,7 +213,6 @@ fn sizeOf(src: Src) -> Result<Int, String>
         Src.File(path) -> Disk.size(path)
         Src.Memory(m) -> Result.Ok(Bytes.len(m.front) + Bytes.len(m.back))
         Src.Part(path, _) -> Disk.size(path)
-        Src.Binders(path, _) -> Disk.size(path)
 
 verify sizeOf
     sizeOf(Src.Memory(Image(front = Bytes.fromList([1]), back = Bytes.fromList([2, 3])))) => Result.Ok(3)
@@ -225,7 +224,6 @@ fn bytesAt(src: Src, offset: Int, n: Int) -> Result<Bytes, String>
         Src.File(path) -> Disk.readBytesAt(path, offset, n)
         Src.Memory(m) -> Result.Ok(imageAt(m, offset, n))
         Src.Part(path, _) -> Disk.readBytesAt(path, offset, n)
-        Src.Binders(path, _) -> Disk.readBytesAt(path, offset, n)
 
 verify bytesAt
     bytesAt(Src.Memory(Image(front = Bytes.fromList([1, 2]), back = Bytes.fromList([3]))), 1, 2) => Result.Ok(Bytes.fromList([2, 3]))
@@ -250,7 +248,6 @@ fn nameOf(src: Src) -> String
         Src.File(path) -> path
         Src.Memory(_) -> "the export packed in memory"
         Src.Part(path, _) -> path
-        Src.Binders(path, _) -> path
 
 verify nameOf
     nameOf(Src.File("f")) => "f"
@@ -259,11 +256,6 @@ fn readFile(path: String) -> Outcome
     ? "Reads the whole file (BytesFromFileOrMemory)."
     ! [Disk.readBytesAt, Disk.size]
     readSource(Src.File(path))
-
-fn readBinders(path: String, count: Int) -> Outcome
-    ? "Read MAIN again only as far as the declarations in the check. Constructor syntax needs no PROOFS."
-    ! [Disk.readBytesAt, Disk.size]
-    readSource(Src.Binders(path, count))
 
 fn readImage(m: Image) -> Outcome
     ? "Reads an image packed in memory as a file is read (BytesFromFileOrMemory)."
@@ -559,16 +551,12 @@ fn mainOf(src: Src, d: Dir) -> Outcome
     ! [Disk.readBytesAt]
     match src
         Src.Part(_, plan) -> indexed(src, d, plan)
-        Src.Binders(_, count) -> mainFrom(src, Dir.update(d, upTo = count))
         _ -> mainFrom(src, d)
 
 fn mainFrom(src: Src, d: Dir) -> Outcome
     ? "MAIN from its first chunk."
     ! [Disk.readBytesAt]
-    note = match src
-        Src.Binders -> true
-        _ -> false
-    refill(Rd(src = src, b = Bytes.fromList([]), base = 0, stop = d.main + d.mainLength, n = 0), Tables.update(Export.Tables.empty(), noteBinders = note, proofBase = Int.max(d.proofs, 0), proofLength = d.proofsLength, flagsRequired = d.flags >= 0, noreflRequired = d.norefl >= 0, allowBytes = List.contains(d.ids, 8), allowNondep = List.contains(d.ids, 9)), d.main, chunkBytes(), d)
+    refill(Rd(points = [], src = src, b = Bytes.fromList([]), base = 0, stop = d.main + d.mainLength, n = 0), Tables.update(Export.Tables.empty(), proofBase = Int.max(d.proofs, 0), proofLength = d.proofsLength, flagsRequired = d.flags >= 0, noreflRequired = d.norefl >= 0, allowBytes = List.contains(d.ids, 8), allowNondep = List.contains(d.ids, 9)), d.main, chunkBytes(), d)
 
 fn padChecked(src: Src, d: Dir, rest: List<Tuple<Int, Int>>, off: Int, i: Int) -> Outcome
     ? "The next PAD section, or the first byte of this one that is not zero."
@@ -593,16 +581,53 @@ fn refill(r: Rd, t: Tables, offset: Int, size: Int, d: Dir) -> Outcome
     ! [Disk.readBytesAt]
     match bytesAt(r.src, offset, Int.min(size, r.stop - offset))
         Result.Err(e) -> Outcome.Declined("cannot read {nameOf(r.src)}: {e}")
-        Result.Ok(b) -> records(Rd(src = r.src, b = b, base = offset, stop = r.stop, n = r.n), t, posOf(0), d)
+        Result.Ok(b) -> records(Rd.update(r, b = b, base = offset), t, posOf(0), d)
 
 fn records(r: Rd, t: Tables, i: Pos, d: Dir) -> Outcome
     ? "The record at i; the tables are passed apart from the reading state so that they have one owner and grow in place. At the end of MAIN the counts are checked; a chunk with less than the margin left is first replaced (ChunkWithMargin)."
     ! [Disk.readBytesAt]
     match r.base + i.value == r.stop
-        true -> ended(r.src, t, d)
+        true -> located(r, r.stop, ended(r.src, t, d))
         false -> match Bool.and(r.base + Bytes.len(r.b) < r.stop, Bytes.len(r.b) - i.value < marginBytes())
             true -> refill(r, t, r.base + i.value, chunkBytes(), d)
-            false -> step(r, t, i, d)
+            false -> match Bits.and(r.n, 1023) == 0
+                true -> step(pointAt(r, i, t.nextName, t.nextExpr), t, i, d)
+                false -> step(r, t, i, d)
+
+decision SparseMainOffsets
+    date = "2026-12-22"
+    reason =
+        "INDEX locates declarations and is optional. Constructor types"
+        "refer back to expressions, and binder names to earlier names."
+        "Record their two counters at a known record boundary every 1024"
+        "records while validating MAIN. Isolate records over 8192 bytes"
+        "so seeking past a large literal does not read it. Keep an id for"
+        "each constructor root. This works with or without INDEX."
+        "Stop at the checked prefix for a subset. For an image keep the"
+        "packed front so that the same offsets work without a disk file."
+    chosen = "SparseMainOffsets"
+    rejected = ["IndexRequired", "OffsetForEveryTerm", "ReadMainTwice"]
+    impacts = [mainFrom, records, pointAt, ctorsAt, partGo]
+
+fn pointAt(r: Rd, i: Pos, name: Int, expr: Int) -> Rd
+    ? "Record numbers at this offset. Retrying a short record may give two identical points."
+    p = Point(offset = r.base + i.value, name = name, expr = expr)
+    Rd.update(r, points = List.prepend(p, r.points))
+
+verify pointAt
+    pointAt(Rd(points = [], src = Src.File("f"), b = Bytes.fromList([]), base = 16, stop = 24, n = 0), posAt(0), 1, 0).points => [Point(offset = 16, name = 1, expr = 0)]
+
+fn located(r: Rd, stop: Int, o: Outcome) -> Outcome
+    ? "Attach the offsets only at the end of reading. The hot expression tables never carry the source bytes."
+    front = match r.src
+        Src.Memory(m) -> m.front
+        _ -> Bytes.fromList([])
+    match o
+        Outcome.Read(p) -> Outcome.Read(Parsed.update(p, locations = Locations(points = r.points, roots = p.locations.roots, front = front, stop = stop)))
+        _ -> o
+
+verify located
+    located(Rd(points = [], src = Src.File("f"), b = Bytes.fromList([]), base = 16, stop = 24, n = 0), 24, Outcome.Rejected("bad")) => Outcome.Rejected("bad")
 
 fn step(r: Rd, t: Tables, i: Pos, d: Dir) -> Outcome
     ? "One record."
@@ -617,10 +642,24 @@ fn stepped(r: Rd, i: Pos, d: Dir, x: Done) -> Outcome
     ? "Goes on after a record, or stops at a bad one, named by its offset in the file and its number in MAIN, which do not depend on how the file is read (ErrorsInFileOrder). A record past the chunk is read again (short)."
     ! [Disk.readBytesAt]
     match x
-        Done.Next(t, at) -> records(Rd(src = r.src, b = r.b, base = r.base, stop = r.stop, n = r.n + 1), t, at, d)
+        Done.Next(t, at) -> match at.value - i.value > 8192
+            true -> records(isolated(Rd.update(r, n = r.n + 1), i, at, t.nextName, t.nextExpr), t, at, d)
+            false -> records(Rd.update(r, n = r.n + 1), t, at, d)
         Done.Short(t) -> short(r, t, i, d)
         Done.Bad(e) -> Outcome.Rejected("MAIN @ {r.base + i.value}: record {r.n + 1}: {e}")
         Done.Out(e) -> Outcome.Declined("MAIN @ {r.base + i.value}: record {r.n + 1}: {e}")
+
+fn isolated(r: Rd, i: Pos, at: Pos, name: Int, expr: Int) -> Rd
+    ? "A long record can only be a string name, a constant or literal, or a declaration. Rewind the counter it advanced."
+    tag = octetAt(r.b, i)
+    start = match tag
+        1 -> pointAt(r, i, name - 1, expr)
+        18 -> pointAt(r, i, name, expr)
+        _ -> pointAt(r, i, name, expr - 1)
+    pointAt(start, at, name, expr)
+
+verify isolated
+    isolated(Rd(points = [], src = Src.File("f"), b = Bytes.fromList([15]), base = 16, stop = 9016, n = 1), posAt(0), posAt(9000), 1, 1).points => [Point(offset = 9016, name = 1, expr = 1), Point(offset = 16, name = 1, expr = 0)]
 
 fn short(r: Rd, t: Tables, i: Pos, d: Dir) -> Outcome
     ? "A record that runs past the end of the chunk: past the end of MAIN it is truncated, else it is read again from its start with a chunk twice as long (ChunkWithMargin)."
@@ -630,7 +669,7 @@ fn short(r: Rd, t: Tables, i: Pos, d: Dir) -> Outcome
         false -> refill(r, t, r.base + i.value, 2 * Int.max(Bytes.len(r.b), chunkBytes()), d)
 
 verify short
-    short(Rd(src = Src.File("f"), b = Bytes.fromList([]), base = 4, stop = 4, n = 2), Export.Tables.empty(), Pos(value = 0), dir0()) => Outcome.Rejected("MAIN @ 4: record 3: the section ends inside it")
+    short(Rd(points = [], src = Src.File("f"), b = Bytes.fromList([]), base = 4, stop = 4, n = 2), Export.Tables.empty(), Pos(value = 0), dir0()) => Outcome.Rejected("MAIN @ 4: record 3: the section ends inside it")
 
 fn ended(src: Src, t: Tables, d: Dir) -> Outcome
     ? "The trailer's counts must be MAIN's, the first that is not reported where it is; PROOFS is there exactly when a theorem has a block, and the blocks fill it; it is read then (ErrorsInFileOrder)."
@@ -700,7 +739,6 @@ fn withProofs(src: Src, t: Tables, d: Dir) -> Outcome
             Result.Err(e) -> Outcome.Declined("cannot read {nameOf(src)}: {e}")
             Result.Ok(pb) -> Outcome.Read(packedAll(Export.Tables.finish(t), s, Blocks.InMemory(pb)))
         Src.Part(path, _) -> Outcome.Read(packedAll(Export.Tables.finish(t), s, Blocks.InFile(path)))
-        Src.Binders(path, _) -> Outcome.Read(packedAll(Export.Tables.finish(t), s, Blocks.InFile(path)))
 
 type Blocks
     InMemory(Bytes)
@@ -1534,7 +1572,7 @@ fn decl(t: Tables, b: Bytes, i: Pos) -> Done
         Option.Some(k) -> match headAt(t, b, orNone(posOf(i.value + 1)))
             Got.GotShort -> Done.Short(t)
             Got.GotBad(e) -> Done.Bad(e)
-            Got.GHead(head, j) -> declKind(t, b, k, head, j)
+            Got.GHead(head, j, _) -> declKind(t, b, k, head, j)
             _ -> Done.Bad("malformed")
 
 verify decl
@@ -1558,11 +1596,11 @@ verify flaggedDecl
     flaggedDecl(Export.Tables.empty(), Bytes.fromList([7, 0, 0, 0]), Pos(value = 0), 7) => Done.Bad("a flagged inductive block in a file without FLAGS")
 
 type Got
-    GHead(Head, Pos)
+    GHead(Head, Pos, Int)
     GTypes(List<IndType>, Pos)
     GType(IndType, Pos)
-    GCtors(List<Ctor>, Pos)
-    GCtor(Ctor, Pos)
+    GCtors(List<Ctor>, Pos, List<Root>)
+    GCtor(Ctor, Pos, Int)
     GRecs(List<Rec>, Pos)
     GRec(Rec, Pos)
     GRules(List<RecRule>, Pos)
@@ -1578,7 +1616,7 @@ fn headAt(t: Tables, b: Bytes, i: Pos) -> Got
     match Bool.or(n.at.value < 0, Bool.or(ps.at.value < 0, ty.at.value < 0))
         true -> gcut([n, asAt(ps), ty])
         false -> match Export.Declarations.headOf(t, n.value, ps.ids, ti)
-            Result.Ok(h) -> Got.GHead(h, ty.at)
+            Result.Ok(h) -> Got.GHead(h, ty.at, ti)
             Result.Err(e) -> Got.GotBad(e)
 
 verify headAt
@@ -1789,7 +1827,7 @@ fn ctorsCounted(t: Tables, b: Bytes, n: At) -> Got
     ? "The constructors after their count."
     match n.at.value < 0
         true -> gcut([n])
-        false -> ctorsAt(t, b, n.at, n.value, [])
+        false -> ctorsAt(t, b, n.at, n.value, [], t.roots)
 
 verify ctorsCounted
     ctorsCounted(Export.Tables.empty(), Bytes.fromList([]), At(value = 0, at = Pos(value = -1))) => Got.GotShort
@@ -1799,7 +1837,7 @@ fn afterCtors(t: Tables, b: Bytes, types: List<IndType>, cs: Got) -> Done
     match cs
         Got.GotShort -> Done.Short(t)
         Got.GotBad(e) -> Done.Bad(e)
-        Got.GCtors(ctors, i) -> afterRecs(t, types, ctors, recsCounted(t, b, vAt(b, i)))
+        Got.GCtors(ctors, i, roots) -> afterRecs(Tables.update(t, roots = roots), types, ctors, recsCounted(t, b, vAt(b, i)))
         _ -> Done.Bad("malformed")
 
 verify afterCtors
@@ -1843,7 +1881,7 @@ fn indType(t: Tables, b: Bytes, h: Got, kind: Int) -> Got
     match h
         Got.GotShort -> Got.GotShort
         Got.GotBad(e) -> Got.GotBad(e)
-        Got.GHead(head, i) -> indTypeRest(t, b, head, i, kind)
+        Got.GHead(head, i, _) -> indTypeRest(t, b, head, i, kind)
         _ -> Got.GotBad("malformed")
 
 verify indType
@@ -1903,31 +1941,31 @@ fn indTypeOf(t: Tables, head: Head, isUnsafe: Bool, np: Int, ni: Int, all: List<
 verify indTypeOf
     indTypeOf(Export.Tables.empty(), Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), false, 0, 0, [], [9], 0, false, Option.Some(false), Option.None, Pos(value = 1)) => Got.GotBad("unknown name index 9")
 
-fn ctorsAt(t: Tables, b: Bytes, i: Pos, n: Int, acc: List<Ctor>) -> Got
+fn ctorsAt(t: Tables, b: Bytes, i: Pos, n: Int, acc: List<Ctor>, roots: List<Root>) -> Got
     ? "n more constructors."
     match n <= 0
-        true -> Got.GCtors(List.reverse(acc), i)
+        true -> Got.GCtors(List.reverse(acc), i, roots)
         false -> match ctorOf(t, b, headAt(t, b, i))
-            Got.GCtor(x, j) -> ctorsAt(t, b, j, n - 1, List.prepend(x, acc))
+            Got.GCtor(x, j, id) -> ctorsAt(t, b, j, n - 1, List.prepend(x, acc), List.prepend(Root(name = x.head.name, id = id, ty = x.head.ty), roots))
             Got.GotShort -> Got.GotShort
             Got.GotBad(e) -> Got.GotBad(e)
             _ -> Got.GotBad("malformed")
 
 verify ctorsAt
-    ctorsAt(Export.Tables.empty(), Bytes.fromList([]), Pos(value = 0), 0, []) => Got.GCtors([], Pos(value = 0))
+    ctorsAt(Export.Tables.empty(), Bytes.fromList([]), Pos(value = 0), 0, [], []) => Got.GCtors([], Pos(value = 0), [])
 
 fn ctorOf(t: Tables, b: Bytes, h: Got) -> Got
     ? "A constructor: whether it is unsafe, its type's name, cidx, numParams and numFields."
     match h
         Got.GotShort -> Got.GotShort
         Got.GotBad(e) -> Got.GotBad(e)
-        Got.GHead(head, i) -> ctorRest(t, b, head, i)
+        Got.GHead(head, i, id) -> ctorRest(t, b, head, i, id)
         _ -> Got.GotBad("malformed")
 
 verify ctorOf
     ctorOf(Export.Tables.empty(), Bytes.fromList([]), Got.GotBad("x")) => Got.GotBad("x")
 
-fn ctorRest(t: Tables, b: Bytes, head: Head, i: Pos) -> Got
+fn ctorRest(t: Tables, b: Bytes, head: Head, i: Pos, id: Int) -> Got
     ? "The fields after the head; the type's name is looked up as the ndjson reader looks it up."
     u = boolAt(b, i.value)
     ind = vAt(b, orNone(posOf(i.value + 1)))
@@ -1940,10 +1978,10 @@ fn ctorRest(t: Tables, b: Bytes, head: Head, i: Pos) -> Got
             true -> Got.GotBad("a bool byte is neither 0 nor 1")
             false -> match Export.Tables.name(t, ind.value)
                 Result.Err(e) -> Got.GotBad(e)
-                Result.Ok(induct) -> Got.GCtor(Ctor(head = head, induct = induct, cidx = ci.value, numParams = np.value, numFields = nf.value, isUnsafe = u == 1), nf.at)
+                Result.Ok(induct) -> Got.GCtor(Ctor(head = head, induct = induct, cidx = ci.value, numParams = np.value, numFields = nf.value, isUnsafe = u == 1), nf.at, id)
 
 verify ctorRest
-    ctorRest(Export.Tables.empty(), Bytes.fromList([0, 9, 0, 0, 0]), Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), Pos(value = 0)) => Got.GotBad("unknown name index 9")
+    ctorRest(Export.Tables.empty(), Bytes.fromList([0, 9, 0, 0, 0]), Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.bvar(0)), Pos(value = 0), 0) => Got.GotBad("unknown name index 9")
 
 fn recsAt(t: Tables, b: Bytes, i: Pos, n: Int, acc: List<Rec>) -> Got
     ? "n more recursors."
@@ -1963,7 +2001,7 @@ fn recOf(t: Tables, b: Bytes, h: Got) -> Got
     match h
         Got.GotShort -> Got.GotShort
         Got.GotBad(e) -> Got.GotBad(e)
-        Got.GHead(head, i) -> recRest(t, b, head, i)
+        Got.GHead(head, i, _) -> recRest(t, b, head, i)
         _ -> Got.GotBad("malformed")
 
 verify recOf
@@ -2491,9 +2529,7 @@ fn partGo(r: Rd, i: Pos, d: Dir, t: Tables, at: Pos) -> Outcome
     ? "On to the next record, or done after the last declaration asked for."
     ! [Disk.readBytesAt]
     match t.declCount >= d.upTo
-        true -> match t.noteBinders
-            true -> Outcome.Read(Export.Tables.finish(t))
-            false -> partEnded(r.src, t, d)
+        true -> located(r, r.base + i.value, partEnded(r.src, t, d))
         false -> stepped(r, i, d, Done.Next(t, at))
 
 fn markWrong(m: Mark, off: Int, kind: Int, ds: List<Decl>, n: Int) -> String

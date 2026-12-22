@@ -916,7 +916,7 @@ fn spineRetry(r: Result<RE, Fail>, c: NatCtx, e: Expr) -> Result<RE, Fail>
         Result.Err(Fail.Decline(m)) -> Result.Err(Fail.Decline(m))
         Result.Err(Fail.Wants(w, st)) -> Result.Err(Fail.Wants(w, st))
         Result.Err(Fail.Stopped(n, st)) -> Result.Err(Fail.Stopped(n, st))
-        Result.Err(Fail.NeedBinders) -> Result.Err(Fail.NeedBinders)
+        Result.Err(Fail.NeedBinders(ns)) -> Result.Err(Fail.NeedBinders(ns))
 
 verify spineRetry
     resultExpr(spineRetry(Result.Err(Fail.Deep(Job.Infer(Core.Exprs.natLit(1)), natSt())), NatCtx(kinds = [], kindCounts = {}, kindsOpen = 0, open = 0, opened = Option.None, eager = false, fuel = -1, evaluating = false), Core.Exprs.natLit(2))) => Core.Exprs.cnst(Check.Lits.name1("Nat"), [])
@@ -1913,7 +1913,7 @@ fn majorOuter(r: Result<RE, Fail>, c: NatCtx, e: Expr) -> Result<RE, Fail>
         Result.Err(Fail.Decline(m)) -> Result.Err(Fail.Decline(m))
         Result.Err(Fail.Wants(w, st)) -> Result.Err(Fail.Wants(w, st))
         Result.Err(Fail.Stopped(n, st)) -> Result.Err(Fail.Stopped(n, st))
-        Result.Err(Fail.NeedBinders) -> Result.Err(Fail.NeedBinders)
+        Result.Err(Fail.NeedBinders(ns)) -> Result.Err(Fail.NeedBinders(ns))
 
 verify majorOuter
     resultExpr(majorOuter(Result.Err(Fail.Deep(Job.Whnf(Core.Exprs.natLit(1)), St.update(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), depth = 9000))), NatCtx(kinds = [], kindCounts = {}, kindsOpen = 0, open = 0, opened = Option.None, eager = false, fuel = -1, evaluating = false), Core.Exprs.fvar(0))) => Core.Exprs.fvar(0)
@@ -6329,7 +6329,7 @@ fn natOuter(r: Result<RO, Fail>, c: NatCtx, e: Expr) -> Result<RO, Fail>
         Result.Err(Fail.Decline(m)) -> Result.Err(Fail.Decline(m))
         Result.Err(Fail.Wants(w, st)) -> Result.Err(Fail.Wants(w, st))
         Result.Err(Fail.Stopped(n, st)) -> Result.Err(Fail.Stopped(n, st))
-        Result.Err(Fail.NeedBinders) -> Result.Err(Fail.NeedBinders)
+        Result.Err(Fail.NeedBinders(ns)) -> Result.Err(Fail.NeedBinders(ns))
 
 verify natOuter
     resultOpt(natOuter(Result.Err(Fail.Deep(Job.Whnf(Core.Exprs.natLit(1)), St.update(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), depth = 9000))), NatCtx(kinds = [], kindCounts = {}, kindsOpen = 0, open = 0, opened = Option.None, eager = false, fuel = -1, evaluating = false), Core.Exprs.app(Core.Exprs.cnst(Check.Lits.name2("Nat", "succ"), []), Core.Exprs.natLit(4)))) => Option.Some(Core.Exprs.natLit(5))
@@ -9735,7 +9735,7 @@ fn eqOuter(r: Result<RB, Fail>, c: NatCtx, a: Expr, b: Expr) -> Result<RB, Fail>
         Result.Err(Fail.Decline(m)) -> Result.Err(Fail.Decline(m))
         Result.Err(Fail.Wants(w, st)) -> Result.Err(Fail.Wants(w, st))
         Result.Err(Fail.Stopped(n, st)) -> Result.Err(Fail.Stopped(n, st))
-        Result.Err(Fail.NeedBinders) -> Result.Err(Fail.NeedBinders)
+        Result.Err(Fail.NeedBinders(ns)) -> Result.Err(Fail.NeedBinders(ns))
 
 verify eqOuter
     resultBool(eqOuter(Result.Err(Fail.Deep(Job.Eq(Core.Exprs.natLit(1), Core.Exprs.natLit(1)), St.update(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), depth = 9000))), ctxOf(Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe)), Core.Exprs.natLit(2), Core.Exprs.natLit(2))) => true

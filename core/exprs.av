@@ -799,7 +799,7 @@ decision BinderNotesOnDemand
     reason =
         "Replay compares terms without binder names or annotations. The"
         "kernel's choice of auxiliary types also compares those two fields."
-        "Only a second reading for that choice wraps the domain of each"
+        "Only a retry of that choice wraps the domain of each"
         "binder in a note. Substitution carries the note along with the"
         "domain. It binds nothing. Removing notes gives exactly the ordinary"
         "term, including the nondep bit on each let. Neither the ordinary"
@@ -809,7 +809,7 @@ decision BinderNotesOnDemand
     impacts = [Expr, notedDomain]
 
 fn notedDomain(n: Name, bi: Binder, t: Expr) -> Expr
-    ? "A domain in the second reading of constructor syntax, before type checking."
+    ? "A domain labelled by position, record or name for nested grouping, before type checking."
     w = wordOf(t)
     h = Core.Hash.mix2(12, Core.Names.hashOf(n), hashIn(w))
     Expr.BinderNote(word((h * 64 + Int.min(sizeIn(w) + 1, 63)) * 33554432 + Bits.and(w.value, 33554431)), n, bi, t)

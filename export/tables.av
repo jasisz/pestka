@@ -12,11 +12,28 @@ module Tables
         "with and without them were read, keep a file all one or the other;"
         "so do whether types without isReflexive must come (a NOREFL"
         "section) and whether types with and without it were read."
-    exposes [Tables, Parsed, empty, name, level, expr, names, levels, addName, addLevel, addExpr, addDecl, declNames, finish]
-    depends [Core.Names, Core.Levels, Core.Exprs, Core.Decls, Core.Lazy]
+    exposes [Tables, Parsed, Locations, Point, Root, empty, name, level, expr, names, levels, addName, addLevel, addExpr, addDecl, declNames, finish]
+    depends [Bytes, Core.Names, Core.Levels, Core.Exprs, Core.Decls, Core.Lazy]
     effects []
 
+record Point
+    offset: Int
+    name: Int
+    expr: Int
+
+record Root
+    name: Name
+    id: Int
+    ty: Expr
+
+record Locations
+    points: List<Point>
+    roots: List<Root>
+    front: Bytes
+    stop: Int
+
 record Tables
+    roots: List<Root>
     noteBinders: Bool
     names: Map<Int, Name>
     levels: Map<Int, Level>
@@ -55,6 +72,7 @@ record Tables
     norefl: Bool
 
 record Parsed
+    locations: Locations
     constants: Int
     names: Int
     levels: Int
@@ -65,14 +83,14 @@ record Parsed
 
 fn finish(t: Tables) -> Parsed
     ? "What checking needs: the declarations in file order and the counts; the index tables are left behind to be freed. targets, the declarations a subset check asks for (PartByIndex in Export.Susz), is empty for a whole file."
-    Parsed(constants = t.constants, names = t.nextName, levels = t.nextLevel, exprs = t.nextExpr, decls = List.reverse(t.decls), allPlaced = t.allPlaced, targets = [])
+    Parsed(locations = Locations(points = [], roots = t.roots, front = Bytes.fromList([]), stop = 0), constants = t.constants, names = t.nextName, levels = t.nextLevel, exprs = t.nextExpr, decls = List.reverse(t.decls), allPlaced = t.allPlaced, targets = [])
 
 verify finish
     finish(empty()).names => 1
 
 fn empty() -> Tables
     ? "Name 0 is the anonymous name and level 0 is zero; neither has a line."
-    Tables(noteBinders = false, names = {0 => Core.Names.anon()}, levels = {0 => Level.Zero}, exprs = {}, cur = freshChunk(), chunks = Vector.fromList([]), dense = 0, nextName = 1, nextLevel = 1, nextExpr = 0, decls = [], constants = 0, known = {}, pending = [], allPlaced = true, declCount = 0, outNames = [], outLevels = [], outExprs = [], nOutNames = 0, nOutLevels = 0, nOutExprs = 0, lastName = -1, lastLevel = -1, lastExpr = -1, proofBase = 0, proofLength = 0, proofAt = 0, flagsRequired = false, flagged = false, plain = false, allowBytes = false, allowNondep = false, noreflRequired = false, refl = false, norefl = false)
+    Tables(roots = [], noteBinders = false, names = {0 => Core.Names.anon()}, levels = {0 => Level.Zero}, exprs = {}, cur = freshChunk(), chunks = Vector.fromList([]), dense = 0, nextName = 1, nextLevel = 1, nextExpr = 0, decls = [], constants = 0, known = {}, pending = [], allPlaced = true, declCount = 0, outNames = [], outLevels = [], outExprs = [], nOutNames = 0, nOutLevels = 0, nOutExprs = 0, lastName = -1, lastLevel = -1, lastExpr = -1, proofBase = 0, proofLength = 0, proofAt = 0, flagsRequired = false, flagged = false, plain = false, allowBytes = false, allowNondep = false, noreflRequired = false, refl = false, norefl = false)
 
 verify empty
     empty().nextName => 1

@@ -6,7 +6,7 @@ module State
         "scope, and the caches. Aver has"
         "no mutable state, so every checking function takes a St and returns"
         "the St it leaves behind inside its result."
-    exposes [Fail, Job, Const, Env, Placed, Local, Locals, St, RE, RB, RO, RVO, RH, Kompot, Reads, Memory, Limits, limitsOf, unbounded, envEmpty, envGet, envGetBefore, envHas, envSet, envSize, fresh, headOf, isUnsafe, isPartial, seal, sealProof, sealHints, openValue, openHints, unrecordedValue, admitValue, valued, envHeld, envHolding, envWithHeld, lookup, missed, missedAt, kompotOn, readsOf, readsWith, recheck, recheckMarked, KTrace, envKompot, envKompotSet, envLiterals, kompotPacked, kompotTrace, trapOf, kompotFlags, kompotParts, kompotChecker, kompotReads, kompotWith, reachKnown, reachNoted, reachMismatch, violated, partValue, partHints, declared, localType, localValue, mkBinding, cacheGet, cachePut, pairGet, pairIn, pairPut, closedPairGet, closedPairPut, closedFailGet, closedFailPut, names, namesAt, closeVars, paramsTagOf, paramLevels, cacheGetAt, cachePutAt, quotSeen, quotMark]
+    exposes [Fail, Syntax, Job, Const, Env, Placed, Local, Locals, St, RE, RB, RO, RVO, RH, Kompot, Reads, Memory, Limits, limitsOf, unbounded, envEmpty, envGet, envGetBefore, envHas, envSet, envSize, fresh, headOf, isUnsafe, isPartial, seal, sealProof, sealHints, openValue, openHints, unrecordedValue, admitValue, valued, envHeld, envHolding, envWithHeld, lookup, missed, missedAt, kompotOn, readsOf, readsWith, recheck, recheckMarked, KTrace, envKompot, envKompotSet, envLiterals, kompotPacked, kompotTrace, trapOf, kompotFlags, kompotParts, kompotChecker, kompotReads, kompotWith, reachKnown, reachNoted, reachMismatch, violated, partValue, partHints, declared, localType, localValue, mkBinding, cacheGet, cachePut, pairGet, pairIn, pairPut, closedPairGet, closedPairPut, closedFailGet, closedFailPut, names, namesAt, closeVars, paramsTagOf, paramLevels, cacheGetAt, cachePutAt, quotSeen, quotMark]
     exposes opaque [Sealed, SealedProof, SealedHints]
     depends [Bytes, Core.Hash, Core.Names, Core.Levels, Core.Exprs, Core.Decls, Core.Lazy, Core.Subst, Core.Cache, Check.Shapes]
     effects []
@@ -22,7 +22,13 @@ type Fail
     Wants(Core.Lazy.Spot, St)
     Deep(Job, St)
     Stopped(Int, St)
-    NeedBinders
+    NeedBinders(List<Name>)
+
+type Syntax
+    Plain
+    Paths
+    Records(Map<Name, Expr>)
+    Named(Map<Name, Expr>)
 
 type Const
     CAxiom(Head, Bool)

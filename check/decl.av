@@ -11,7 +11,7 @@ module Decl
         "environment at its own place in the file, so that they can be"
         "checked apart; the verdict names the first failure in file order,"
         "as checking strictly in order would."
-    exposes [groupsFor, dropLate, runsWithout, constNames, axiomNamed, placesOf, job2, jobCost, perDecl, costOf, preCost, readPrefix, posOf, Run, Job, Admitted, Chunk, Checked, Checking, Part, Facts, Plan, Pre, Task, Done, planned, planPart, checkingOf, partOf, runTask, preRead, taskOf, blockMissing, tally, laneEnded, noFacts, readSpot, said, failText, checkAll, checkPart, skippedAmong, checkParallel, checkHeld, admit, initialRun, admitAll, natPrefix, dealtCheck, dealtSubset, due, chunks, checkChunk, combine, jobChecks]
+    exposes [ctorNames, groupsFor, dropLate, runsWithout, constNames, axiomNamed, placesOf, job2, jobCost, perDecl, costOf, preCost, readPrefix, posOf, Run, Job, Admitted, Chunk, Checked, Checking, Part, Facts, Plan, Pre, Task, Done, planned, planPart, checkingOf, partOf, runTask, preRead, taskOf, blockMissing, tally, laneEnded, noFacts, readSpot, said, failText, checkAll, checkPart, skippedAmong, checkParallel, checkHeld, admit, initialRun, admitAll, natPrefix, dealtCheck, dealtSubset, due, chunks, checkChunk, combine, jobChecks]
     depends [Bytes, Core.Names, Core.Levels, Core.Exprs, Core.Decls, Core.Lazy, Core.Cache, Check.Shapes, Check.State, Check.Lits, Check.Tc, Check.NatOps, Check.IndAdd]
     effects [Console.error, Disk.readBytesAt, Time.unixMs]
 
@@ -81,7 +81,7 @@ fn checkAll(decls: List<Decl>) -> Result<Run, Fail>
 fn admit(decls: List<Decl>) -> Admitted
     ? "Builds the environment from nothing; the deferred declarations wait in the result."
     ! [Console.error, Disk.readBytesAt, Time.unixMs]
-    admitAll(Option.None, initialRun(decls), decls)
+    admitAll(Syntax.Plain, initialRun(decls), decls)
 
 verify admit
     admit([]).at => 0
@@ -2061,17 +2061,17 @@ fn firstOf(rs: List<Checked>, best: Option<Fail>, bestAt: Int, count: Int, a: Ad
 verify firstOf
     firstOf([], Option.None, 0, 5, emptyAdmitted()) == Result.Err(Fail.Reject("x")) => false
 
-fn admitAll(syntax: Option<Map<Name, Expr>>, run: Run, decls: List<Decl>) -> Admitted
+fn admitAll(syntax: Syntax, run: Run, decls: List<Decl>) -> Admitted
     ? "One declaration at a time; the first failure stops the building and is kept with its position. A declaration is checked against the environment, which it only reads, and added after: a failure leaves the run as it was without a copy of it kept, so the environment always has one owner and is added to in place. One that wants a proof block is built again once the environment holds it, which every worker then holds too (WantedBlocksStopTheCheck in Check.State)."
     ! [Console.error, Disk.readBytesAt, Time.unixMs]
     match decls
         [] -> Admitted(run = Run.update(run, env = Check.NatOps.finishBytes(run.env)), failure = Option.None, at = run.pos)
         [d, ..rest] -> match prepared(syntax, run.env, d)
-            Result.Ok(a) -> admitAll(syntax, applied(run, a), rest)
+            Result.Ok(a) -> admitAll(Syntax.Plain, applied(run, a), rest)
             Result.Err(Fail.Wants(w, _)) -> admitHeld(syntax, run, d, rest, w, readSpot(w))
             Result.Err(e) -> Admitted(run = run, failure = Option.Some(failNamed(e, Core.Decls.nameOf(d))), at = run.pos)
 
-fn admitHeld(syntax: Option<Map<Name, Expr>>, run: Run, d: Decl, rest: List<Decl>, w: Spot, r: Result<Bytes, Fail>) -> Admitted
+fn admitHeld(syntax: Syntax, run: Run, d: Decl, rest: List<Decl>, w: Spot, r: Result<Bytes, Fail>) -> Admitted
     ? "d built again with the block it wanted held, or failed when the block cannot be read."
     ! [Console.error, Disk.readBytesAt, Time.unixMs]
     match r
@@ -2146,8 +2146,8 @@ verify jobWithBytes
     jobWithBytes(job2("a", 0), Proof.Built(Core.Exprs.bvar(0)), Result.Ok(Bytes.fromList([]))) == Result.Ok(Job.update(job2("a", 0), value = Option.Some(Proof.Built(Core.Exprs.bvar(0))))) => true
 
 verify admitAll
-    admitAll(Option.None, Run(env = Check.State.envEmpty(), closed = Core.Cache.empty(), checked = 0, trusted = 0, skipped = 0, jobs = [], pos = 0), []).at => 0
-    admitAll(Option.None, Run(env = Check.State.envEmpty(), closed = Core.Cache.empty(), checked = 0, trusted = 0, skipped = 0, jobs = [], pos = 0), [Decl.Axiom(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.sort(Level.Zero)), false), Decl.Axiom(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.sort(Level.Zero)), false)]).failure => Option.Some(Fail.Reject("[anonymous]: already declared"))
+    admitAll(Syntax.Plain, Run(env = Check.State.envEmpty(), closed = Core.Cache.empty(), checked = 0, trusted = 0, skipped = 0, jobs = [], pos = 0), []).at => 0
+    admitAll(Syntax.Plain, Run(env = Check.State.envEmpty(), closed = Core.Cache.empty(), checked = 0, trusted = 0, skipped = 0, jobs = [], pos = 0), [Decl.Axiom(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.sort(Level.Zero)), false), Decl.Axiom(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.sort(Level.Zero)), false)]).failure => Option.Some(Fail.Reject("[anonymous]: already declared"))
 
 fn checkJobs(jobs: List<Job>, env: Env, facts: Facts, limit: Int) -> Result<Facts, Fail>
     ? "The deferred declarations in file order, up to the position where the building failed."
@@ -2327,7 +2327,7 @@ type Addition
     Block(Map<Name, Const>)
     Trusted(List<Const>)
 
-fn prepared(syntax: Option<Map<Name, Expr>>, env: Env, d: Decl) -> Result<Addition, Fail>
+fn prepared(syntax: Syntax, env: Env, d: Decl) -> Result<Addition, Fail>
     ? "What a declaration adds, found by checking it against the environment, which it only reads."
     match d
         Decl.Axiom(h, unsafe) -> match unsafe
@@ -2346,7 +2346,7 @@ fn prepared(syntax: Option<Map<Name, Expr>>, env: Env, d: Decl) -> Result<Additi
             false -> inductive(env, Check.IndAdd.addInductive(syntax, env, types, ctors, recs), types, ctors, recs)
 
 verify prepared
-    prepared(Option.None, Check.State.envEmpty(), Decl.Axiom(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.sort(Level.Zero)), true)) => Result.Ok(Addition.Skipped)
+    prepared(Syntax.Plain, Check.State.envEmpty(), Decl.Axiom(Head(name = Core.Names.anon(), params = [], ty = Core.Exprs.sort(Level.Zero)), true)) => Result.Ok(Addition.Skipped)
 
 fn deferred(env: Env, h: Head, v: Option<Proof>, isThm: Bool, c: Const) -> Result<Addition, Fail>
     ? "A new name and distinct universe parameters now; the type and value are checked later, against the environment before the constant."

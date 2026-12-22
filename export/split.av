@@ -12,7 +12,7 @@ module Split
         "their blocks, then the INDEX section, SOURCE and the trailer with"
         "its directory. The writer is deterministic: the same export gives"
         "the same bytes, for INDEX on and off."
-    exposes [imageOf, laidMessage2, written2, laidAfter, Laid, A, Cols, DeclP, Placed, declOf, seeded, declaredOne, nameStrAt, nameNumAt, at, cset, cget, noChunk, nat32, noChunk32, cget32, cnew32, num, numStep, u32Step, partsOf, partsLimit]
+    exposes [pastMain, imageOf, laidMessage2, written2, laidAfter, Laid, A, Cols, DeclP, Placed, declOf, seeded, declaredOne, nameStrAt, nameNumAt, at, cset, cget, noChunk, nat32, noChunk32, cget32, cnew32, num, numStep, u32Step, partsOf, partsLimit]
     exposes opaque [Ix, U32, Num]
     depends [Bytes, Core.Names, Core.Lazy, Export.Susz]
     effects [Disk.writeBytes, Disk.appendBytes]
@@ -608,6 +608,21 @@ fn skipText(b: Bytes, p: Pos) -> Pos
 verify skipText
     skipText(Bytes.fromList([2, 97, 98]), at(0)) => at(3)
     skipText(Bytes.fromList([128]), at(0)) => at(-1)
+
+fn pastMain(b: Bytes, p: Pos) -> Pos
+    ? "Past a validated MAIN record. Besides packer records, MAIN can hold frontier entries and deferred theorems."
+    match tagAt(b, p)
+        19 -> rv(b, next2(p)).at
+        18 -> match tagAt(b, next1(p))
+            6 -> skipList(b, skipN(b, skipList(b, rv(b, next2(p)).at), 3))
+            _ -> declOf(b, next1(p), 0).end
+        _ -> skipRecord(b, p)
+
+verify pastMain
+    pastMain(Bytes.fromList([19, 2, 1]), at(0)) => at(3)
+    pastMain(Bytes.fromList([18, 6, 1, 0, 1, 10, 4, 1, 2]), at(0)) => at(9)
+    pastMain(Bytes.fromList([18, 0, 1, 0, 1, 0]), at(0)) => at(6)
+    pastMain(Bytes.fromList([11, 0, 3, 1, 2]), at(0)) => at(5)
 
 fn skipRecord(b: Bytes, p: Pos) -> Pos
     ? "Past the record at p, which is not a declaration."
