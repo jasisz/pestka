@@ -63,7 +63,7 @@ type Cell
     Env(Int, Int)
     Free(Int)
     VLit(Int)
-    VStr(String)
+    VSeq(Expr)
     VCtor(Name, List<Level>, Int, List<Int>)
     VClo(Expr, Int, LSub)
     VPap(Expr, List<Int>)
@@ -280,8 +280,8 @@ fn evalIn(st: St, m: GM, e: Expr, env: Int, ls: LSub) -> MC
         Expr.Let(_, _, _, v, b) -> letThen(argCell(m, v, env, ls), b, env, ls)
         Expr.Const(_, n, cls) -> constStep(st, m, n, levelsOf(cls, ls))
         Expr.NatLit(_, n) -> retNew(alloc(m, Cell.VLit(n)))
-        Expr.BytesLit -> stop(m, "byte array literal")
-        Expr.StrLit(s) -> retNew(alloc(m, Cell.VStr(s)))
+        Expr.BytesLit -> retNew(alloc(m, Cell.VSeq(e)))
+        Expr.StrLit -> retNew(alloc(m, Cell.VSeq(e)))
         Expr.Proj(_, _, i, x) -> MC(m = pushFrame(m, Frame.FProj(i)), c = Ctl.Eval(x, env, ls))
         Expr.Sort(_, _) -> typeVal(m, e, env, ls)
         Expr.Pi(_, _, _) -> typeVal(m, e, env, ls)
@@ -623,8 +623,8 @@ fn retStep(st: St, m: GM, x: Int, v: Cell, f: Frame) -> MC
     match f
         Frame.FUpd(u) -> MC(m = GM.update(m, cells = put(m.cells, u, v)), c = Ctl.Ret(x))
         Frame.FArg(a) -> applyVal(m, v, a)
-        Frame.FRec(rv, lv, pre) -> iota(m, v, rv, lv, pre)
-        Frame.FProj(i) -> projVal(m, v, i)
+        Frame.FRec(rv, lv, pre) -> iota(st, m, v, rv, lv, pre)
+        Frame.FProj(i) -> projVal(st, m, v, i)
         Frame.FNat(op, b) -> match v
             Cell.VLit(n) -> forceCell(pushFrame(m, Frame.FNat2(op, n)), b)
             _ -> stop(m, "Nat operand not a literal")
@@ -671,15 +671,24 @@ fn applyVal(m: GM, v: Cell, a: Int) -> MC
 verify applyVal
     applyVal(fresh(), Cell.VLit(1), 0).c => Ctl.Stop("applied a non-function")
 
-fn projVal(m: GM, v: Cell, i: Int) -> MC
+fn projVal(st: St, m: GM, v: Cell, i: Int) -> MC
     ? "A projection takes field i of a constructor; a string literal is turned into its constructor first."
     match v
         Cell.VCtor(_, _, np, args) -> forceCell(m, nthCell(args, np + i))
-        Cell.VStr(s) -> strThen(alloc(m, Cell.Thunk(Check.Lits.strToCtor(s), -1, noSub())), Frame.FProj(i))
+        Cell.VSeq(e) -> sequenceThen(st, m, e, Frame.FProj(i))
         _ -> stop(m, "projection of a non-constructor")
 
 verify projVal
-    projVal(fresh(), Cell.VLit(1), 0).c => Ctl.Stop("projection of a non-constructor")
+    projVal(Check.Lits.sampleOps(), fresh(), Cell.VLit(1), 0).c => Ctl.Stop("projection of a non-constructor")
+
+fn sequenceThen(st: St, m: GM, e: Expr, f: Frame) -> MC
+    ? "Open the same checked term as ordinary reduction or leave the machine."
+    match Check.Lits.expand(st, e)
+        Result.Ok(t) -> strThen(alloc(m, Cell.Thunk(t, -1, noSub())), f)
+        Result.Err(_) -> stop(m, "cannot expand literal")
+
+verify sequenceThen
+    sequenceThen(Check.Lits.sampleOps(), fresh(), Core.Exprs.strLit(""), Frame.FProj(0)).c => Ctl.Stop("cannot expand literal")
 
 fn strThen(g: GA, f: Frame) -> MC
     ? "The frame back on the stack, then the string literal's constructor form forced."
@@ -688,19 +697,19 @@ fn strThen(g: GA, f: Frame) -> MC
 verify strThen
     strThen(GA(m = fresh(), i = -1), Frame.FSucc).c => Ctl.Stop("loose variable")
 
-fn iota(m: GM, v: Cell, rv: Rec, lv: List<Level>, pre: List<Int>) -> MC
+fn iota(st: St, m: GM, v: Cell, rv: Rec, lv: List<Level>, pre: List<Int>) -> MC
     ? "The major premise's value picks the rule: a constructor by name, a Nat literal as Nat.zero or Nat.succ of the literal below, a string literal as its constructor form. Anything else (a neutral, as a proof under K or a structure to expand by eta would be) stops: those need types."
     match v
         Cell.VCtor(cn, _, _, args) -> fire(m, rv, lv, pre, ruleOf(rv.rules, cn), args)
         Cell.VLit(k) -> match Bool.and(rv.major == Check.Lits.nat, List.len(rv.rules) == 2)
             true -> litIota(m, rv, lv, pre, k)
             false -> stop(m, "literal major of another type")
-        Cell.VStr(s) -> strThen(alloc(m, Cell.Thunk(Check.Lits.strToCtor(s), -1, noSub())), Frame.FRec(rv, lv, pre))
+        Cell.VSeq(e) -> sequenceThen(st, m, e, Frame.FRec(rv, lv, pre))
         _ -> stop(m, "major premise not a constructor")
 
 verify iota
-    iota(fresh(), Cell.VLit(0), sampleRec(), [Level.Zero], [1, 2, 3]).c => Ctl.Eval(Core.Exprs.bvar(1), -1, LSub(ps = [Check.Lits.name1("u")], us = [Level.Zero]))
-    iota(fresh(), Cell.VClo(Core.Exprs.bvar(0), -1, noSub()), sampleRec(), [Level.Zero], [1, 2, 3]).c => Ctl.Stop("major premise not a constructor")
+    iota(Check.Lits.sampleOps(), fresh(), Cell.VLit(0), sampleRec(), [Level.Zero], [1, 2, 3]).c => Ctl.Eval(Core.Exprs.bvar(1), -1, LSub(ps = [Check.Lits.name1("u")], us = [Level.Zero]))
+    iota(Check.Lits.sampleOps(), fresh(), Cell.VClo(Core.Exprs.bvar(0), -1, noSub()), sampleRec(), [Level.Zero], [1, 2, 3]).c => Ctl.Stop("major premise not a constructor")
 
 fn litIota(m: GM, rv: Rec, lv: List<Level>, pre: List<Int>, k: Int) -> MC
     ? "0 fires Nat.zero's rule; n+1 fires Nat.succ's with the literal n as its field."

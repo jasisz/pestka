@@ -1,10 +1,10 @@
 module Lits
     intent =
-        "Names the kernel knows by heart, the expansion of Nat and String"
+        "Names the kernel knows by heart, the expansion of Nat, String and ByteArray"
         "literals into constructor applications, and the Nat operations the"
         "reference kernel computes on literals instead of unfolding."
-    exposes [nat, string, natZero, natSucc, boolTrue, boolFalse, stringOfList, quot, quotMk, eagerReduce, dontcare, name1, name2, natLitToCtor, strToCtor, natValue, natOp, natOps, isNatOp, native, sampleOps, boolExpr, natTooBig, succOf]
-    depends [Core.Names, Core.Levels, Core.Exprs, Core.Decls, Check.State]
+    exposes [nat, string, natZero, natSucc, boolTrue, boolFalse, stringOfList, quot, quotMk, eagerReduce, dontcare, name1, name2, natLitToCtor, sequenceOK, expand, byteArray, ofByte, byteTy, listByte, byteNil, byteCons, wrapBytes, byteOf, natValue, natOp, natOps, isNatOp, native, sampleOps, boolExpr, natTooBig, succOf]
+    depends [Bytes, Core.Names, Core.Levels, Core.Exprs, Core.Decls, Check.State]
     effects []
 
 fn name1(a: String) -> Name
@@ -67,6 +67,220 @@ fn natLitToCtor(n: Int) -> Expr
 verify natLitToCtor
     natLitToCtor(0) => Core.Exprs.cnst(name2("Nat", "zero"), [])
     natLitToCtor(2) => Core.Exprs.app(Core.Exprs.cnst(name2("Nat", "succ"), []), Core.Exprs.natLit(1))
+
+decision SequencesUseCheckedConstructors
+    date = "2026-12-22"
+    reason =
+        "A literal abbreviates an application in this prefix. Check every"
+        "argument of each constructor, even for an empty list. Otherwise"
+        "an extra argument, for instance a proof of False, could go missing."
+        "The constructor belongs to the ByteArray block. A String goes"
+        "through the file's String.ofList, which supplies the actual fields"
+        "including the UTF-8 proof in Lean 4.38."
+    chosen = "SequencesUseCheckedConstructors"
+    rejected = ["ResultTypeAlone", "StringProjectionToBytes"]
+    impacts = [sequenceOK, expand, bytesToCtor, strToCtor]
+
+byteArray: Name = name1("ByteArray")
+byteMk: Name = name2("ByteArray", "mk")
+uint: Name = name1("UInt8")
+ofByte: Name = name2("UInt8", "ofNat")
+array: Name = name1("Array")
+arrayMk: Name = name2("Array", "mk")
+listName: Name = name1("List")
+nilName: Name = name2("List", "nil")
+consName: Name = name2("List", "cons")
+charName: Name = name1("Char")
+charOfNat: Name = name2("Char", "ofNat")
+byteTy: Expr = Core.Exprs.cnst(uint, [])
+listByte: Expr = familyAt(listName, Level.Zero, byteTy)
+byteNil: Expr = familyAt(nilName, Level.Zero, byteTy)
+byteCons: Expr = familyAt(consName, Level.Zero, byteTy)
+
+fn familyAt(n: Name, u: Level, a: Expr) -> Expr
+    ? "The family or constructor at one level and one parameter."
+    Core.Exprs.app(Core.Exprs.cnst(n, [u]), a)
+
+verify familyAt
+    familyAt(nilName, Level.Zero, Core.Exprs.cnst(charName, [])) => listOfChar("nil")
+
+fn pi(a: Expr, b: Expr) -> Expr
+    ? "A binder of the required signature. Indices in b count this binder."
+    Core.Exprs.pi(Core.Names.anon(), a, b, Binder.Default)
+
+verify pi
+    Core.Exprs.looseRange(pi(byteTy, Core.Exprs.bvar(0))) => 0
+
+fn plain(st: St, n: Name) -> Bool
+    ? "An inductive type in Type without parameters or indices."
+    match Check.State.lookup(st, n)
+        Option.Some(Const.CInduct(t)) -> Bool.and(Bool.and(Bool.not(t.isUnsafe), t.head.params == []), Bool.and(Bool.and(t.numParams == 0, t.numIndices == 0), t.head.ty == Core.Exprs.sort(Level.Succ(Level.Zero))))
+        _ -> false
+
+verify plain
+    plain(sampleOps(), uint) => false
+
+fn typed(st: St, n: Name, ty: Expr) -> Bool
+    ? "A visible safe constant at its entire type, without universe parameters."
+    match Check.State.lookup(st, n)
+        Option.Some(c) -> Bool.and(Bool.not(Bool.or(Check.State.isUnsafe(c), Check.State.isPartial(c))), Check.State.headOf(c) == Head(name = n, params = [], ty = ty))
+        _ -> false
+
+verify typed
+    typed(sampleOps(), ofByte, byteTy) => false
+
+fn family(st: St, n: Name, cs: List<Name>) -> Bool
+    ? "List or Array, with the expected constructors and type Type u to Type u."
+    match Check.State.lookup(st, n)
+        Option.Some(Const.CInduct(t)) -> match t.head.params
+            [p] -> Bool.and(Bool.and(Bool.not(t.isUnsafe), t.ctors == cs), Bool.and(Bool.and(t.numParams == 1, t.numIndices == 0), t.head.ty == familyType(Level.Param(p))))
+            _ -> false
+        _ -> false
+
+verify family
+    family(sampleOps(), listName, [nilName, consName]) => false
+
+fn familyType(u: Level) -> Expr
+    ? "The domain and codomain use the same universe."
+    ty = Core.Exprs.sort(Level.Succ(u))
+    pi(ty, ty)
+
+verify familyType
+    familyType(Level.Zero) == familyType(Level.Succ(Level.Zero)) => false
+
+fn constructor(st: St, parent: Name, n: Name, fields: Int) -> Bool
+    ? "List.nil takes no fields, Array.mk one, List.cons two."
+    match Check.State.lookup(st, n)
+        Option.Some(Const.CCtor(c)) -> match c.head.params
+            [p] -> Bool.and(Bool.and(Bool.not(c.isUnsafe), c.induct == parent), Bool.and(Bool.and(c.numParams == 1, c.numFields == fields), c.head.ty == ctorType(parent, fields, Level.Param(p))))
+            _ -> false
+        _ -> false
+
+verify constructor
+    constructor(sampleOps(), listName, nilName, 0) => false
+
+fn ctorType(parent: Name, fields: Int, u: Level) -> Expr
+    ? "Under the type parameter, cons binds a head before its list tail."
+    out = familyAt(parent, u, Core.Exprs.bvar(fields))
+    ty = match fields
+        0 -> out
+        1 -> pi(familyAt(listName, u, Core.Exprs.bvar(0)), out)
+        _ -> pi(Core.Exprs.bvar(0), pi(familyAt(listName, u, Core.Exprs.bvar(1)), out))
+    pi(Core.Exprs.sort(Level.Succ(u)), ty)
+
+verify ctorType
+    Core.Exprs.isClosed(ctorType(listName, 2, Level.Zero)) => true
+    Core.Exprs.isClosed(ctorType(array, 1, Level.Zero)) => true
+
+fn wrapper(st: St) -> Bool
+    ? "The only constructor named by the ByteArray block, with one Array UInt8 field."
+    match Check.State.lookup(st, byteArray)
+        Option.Some(Const.CInduct(t)) -> match t.ctors == [byteMk]
+            false -> false
+            true -> match Check.State.lookup(st, byteMk)
+                Option.Some(Const.CCtor(c)) -> Bool.and(Bool.and(c.induct == byteArray, Bool.and(c.numParams == 0, c.numFields == 1)), typed(st, byteMk, pi(familyAt(array, Level.Zero, byteTy), Core.Exprs.cnst(byteArray, []))))
+                _ -> false
+        _ -> false
+
+verify wrapper
+    wrapper(sampleOps()) => false
+
+fn sequenceOK(st: St, bytes: Bool) -> Bool
+    ? "Typing and expansion require the same safe constants in the current prefix."
+    match Bool.and(st.env.checkedNat, plain(st, nat))
+        false -> false
+        true -> match bytes
+            true -> Bool.and(bytesOK(st), Bool.and(family(st, listName, [nilName, consName]), Bool.and(constructor(st, listName, nilName, 0), constructor(st, listName, consName, 2))))
+            false -> stringOK(st)
+
+verify sequenceOK
+    sequenceOK(sampleOps(), true) => false
+    sequenceOK(sampleOps(), false) => false
+
+fn bytesOK(st: St) -> Bool
+    ? "The byte conversion and both wrappers needed after the list check."
+    elem = Bool.and(plain(st, uint), typed(st, ofByte, pi(Core.Exprs.cnst(nat, []), byteTy)))
+    inner = Bool.and(family(st, array, [arrayMk]), constructor(st, array, arrayMk, 1))
+    Bool.and(elem, Bool.and(inner, Bool.and(plain(st, byteArray), wrapper(st))))
+
+verify bytesOK
+    bytesOK(sampleOps()) => false
+
+fn stringListPart(st: St, n: Name, fields: Int) -> Bool
+    ? "For strings the existing prelude may supply a definition such as List.cons. Require its full polymorphic type."
+    match Check.State.lookup(st, n)
+        Option.None -> false
+        Option.Some(c) -> stringListType(Check.State.headOf(c), fields, Bool.or(Check.State.isUnsafe(c), Check.State.isPartial(c)))
+
+verify stringListPart
+    stringListPart(sampleOps(), consName, 2) => false
+
+fn stringListType(h: Head, fields: Int, unsafe: Bool) -> Bool
+    ? "One universe parameter for List and its two operations."
+    match h.params
+        [p] -> match unsafe
+            true -> false
+            false -> match fields
+                -1 -> h.ty == familyType(Level.Param(p))
+                _ -> h.ty == ctorType(listName, fields, Level.Param(p))
+        _ -> false
+
+verify stringListType
+    stringListType(Head(name = listName, params = [uint], ty = familyType(Level.Param(uint))), -1, false) => true
+
+fn stringOK(st: St) -> Bool
+    ? "The character conversion and the actual String.ofList must already be visible."
+    ch = Core.Exprs.cnst(charName, [])
+    lists = Bool.and(stringListPart(st, listName, -1), Bool.and(stringListPart(st, nilName, 0), stringListPart(st, consName, 2)))
+    elem = Bool.and(typed(st, charName, Core.Exprs.sort(Level.Succ(Level.Zero))), typed(st, charOfNat, pi(Core.Exprs.cnst(nat, []), ch)))
+    Bool.and(Bool.and(lists, elem), Bool.and(Bool.and(Bool.not(st.env.stringOther), plain(st, string)), typed(st, stringOfList, pi(familyAt(listName, Level.Zero, ch), Core.Exprs.cnst(string, [])))))
+
+verify stringOK
+    stringOK(sampleOps()) => false
+
+fn expand(st: St, e: Expr) -> Result<Expr, Fail>
+    ? "The only expansion used by projections, recursors, equality and Ground."
+    match e
+        Expr.BytesLit(_, b) -> match sequenceOK(st, true)
+            true -> Result.Ok(bytesToCtor(b))
+            false -> Result.Err(Fail.Reject("missing or invalid constants for a ByteArray literal"))
+        Expr.StrLit(s) -> match sequenceOK(st, false)
+            true -> Result.Ok(strToCtor(s))
+            false -> Result.Err(Fail.Reject("missing or invalid constants for a String literal"))
+        _ -> Result.Err(Fail.Reject("expected a sequence literal"))
+
+verify expand
+    expand(sampleOps(), Core.Exprs.strLit("")) => Result.Err(Fail.Reject("missing or invalid constants for a String literal"))
+
+fn wrapBytes(xs: Expr) -> Expr
+    ? "ByteArray.mk (Array.mk UInt8 xs)."
+    Core.Exprs.app(Core.Exprs.cnst(byteMk, []), Core.Exprs.app(familyAt(arrayMk, Level.Zero, byteTy), xs))
+
+verify wrapBytes
+    Core.Exprs.isClosed(wrapBytes(byteNil)) => true
+
+fn byteOf(n: Expr) -> Expr
+    ? "Use the file's conversion, including in the equations for getAsNat!."
+    Core.Exprs.app(Core.Exprs.cnst(ofByte, []), n)
+
+verify byteOf
+    Core.Exprs.isClosed(byteOf(Core.Exprs.natLit(255))) => true
+
+fn bytesToCtor(b: Bytes) -> Expr
+    ? "Build the list from its end, without a second copy of the input."
+    wrapBytes(byteList(b, Bytes.len(b), byteNil))
+
+verify bytesToCtor
+    bytesToCtor(Bytes.fromList([])) => wrapBytes(byteNil)
+
+fn byteList(b: Bytes, end: Int, acc: Expr) -> Expr
+    ? "Prepend the first end bytes to acc, in order."
+    match end == 0
+        true -> acc
+        false -> byteList(b, end - 1, Core.Exprs.app(Core.Exprs.app(byteCons, byteOf(Core.Exprs.natLit(Option.withDefault(Bytes.get(b, end - 1), 0)))), acc))
+
+verify byteList
+    byteList(Bytes.fromList([0]), 1, byteNil) => Core.Exprs.app(Core.Exprs.app(byteCons, byteOf(Core.Exprs.natLit(0))), byteNil)
 
 fn strToCtor(s: String) -> Expr
     ? "String.ofList of the characters, each Char.ofNat of its code point."
