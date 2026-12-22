@@ -40,6 +40,8 @@ struct Pins {
     /// what Pestka reads, and names to `brew` and `drink`.
     read: String,
     side: kompot::SuszSide,
+    // In PRODUCER order, the declaration and a constant of its signature.
+    builtin_places: Vec<Option<(u32, u32)>>,
     verified: bool,
 }
 
@@ -82,13 +84,13 @@ fn begin(path: &str) -> Result<String, String> {
     if !m.starts_with(b"SUSZ") && !m.ends_with(b"ZSUS") {
         return Err("--brew and --drink need a Susz file: a Kompot file is bound to one".into());
     }
-    let side = kompot::susz_side(&m[..], false).map_err(|e| format!("{path}: {e:?}"))?;
+    let (side, builtin_places) = file_names(&m[..]).map_err(|e| format!("{path}: {e:?}"))?;
     drop(m);
     let mut g = PINS.lock().unwrap();
     if g.is_some() {
         return Err("pinned already (Kompot.begin twice)".into());
     }
-    *g = Some(Pins { exe, susz, read: read.clone(), side, verified: false });
+    *g = Some(Pins { exe, susz, read: read.clone(), side, builtin_places, verified: false });
     drop(g);
     if drinks() {
         let r = read.clone();
@@ -232,10 +234,43 @@ fn int_list(xs: impl IntoIterator<Item = u64>) -> ProviderValue {
     ProviderValue::List(xs.into_iter().map(int).collect())
 }
 
-/// The PRODUCER builtins: section 3.1's list, which Pestka's lookups by
-/// name lie within; with implicit built-ins every trace reads all of them.
-fn builtins() -> Vec<kompot::Name> {
-    kompot::IMPLICIT_BUILTINS.iter().map(|p| kompot::name(p)).collect()
+/// Section 3.1's fixed list does not cover byte literals. ByteArray.mk
+/// is taken from ByteArray's signature. The two operations occur as
+/// constants in held terms, with admission also covered by settings.
+const BYTE_BUILTINS: &[&[&str]] = &[
+    &["ByteArray"], &["Array"], &["Array", "mk"], &["UInt8"], &["UInt8", "ofNat"],
+];
+
+fn builtin_names() -> impl Iterator<Item = &'static [&'static str]> {
+    kompot::IMPLICIT_BUILTINS.iter().chain(BYTE_BUILTINS).copied()
+}
+
+/// As in kompot::susz_side, count constants in one pass over MAIN. While
+/// the canonical name table is still live, resolve each built-in by
+/// components. A signature covers its whole inductive block.
+fn file_names(bytes: &[u8]) -> Result<(kompot::SuszSide, Vec<Option<(u32, u32)>>), susz::read::Failure> {
+    use susz::read::{Decl, Event, File};
+    let f = File::open(bytes)?;
+    let mut main = f.main();
+    let mut side = kompot::SuszSide::default();
+    side.counts.names = f.counts[0];
+    side.counts.decls = f.counts[3];
+    let mut first = Vec::new();
+    for event in &mut main {
+        if let Event::Decl { decl, .. } = event? {
+            let count = match decl {
+                Decl::Inductive(i) => (i.types.len() + i.ctors.len() + i.recs.len()) as u32,
+                _ => 1,
+            };
+            first.push(side.counts.consts);
+            side.decl_consts.push(count);
+            side.counts.consts += count;
+        }
+    }
+    let places = builtin_names()
+        .map(|name| susz::parts::declaring(bytes, main.state(), name).map(|d| (d, first[d as usize])))
+        .collect();
+    Ok((side, places))
 }
 
 /// `build`: the SHA-256 of the executable pinned by `begin`.
@@ -246,8 +281,8 @@ fn producer(version: &str, settings: &str, workers: u64, build: kompot::Hash) ->
         build,
         settings: settings.as_bytes().to_vec(),
         workers,
-        implicit_builtins: true,
-        builtins: builtins(),
+        implicit_builtins: false,
+        builtins: builtin_names().map(kompot::name).collect(),
     })
 }
 
@@ -265,7 +300,9 @@ struct Brew {
 
 fn brew(b: Brew) -> Result<String, String> {
     let t = Instant::now();
-    let (side, susz_sha256, build) = pinned(&b.susz, true, |p| Ok((p.side.clone(), p.susz.sha256, p.exe.sha256)))?;
+    let (side, places, susz_sha256, build) = pinned(&b.susz, true, |p| {
+        Ok((p.side.clone(), p.builtin_places.clone(), p.susz.sha256, p.exe.sha256))
+    })?;
     same_numbering(&b.consts, &side)?;
     let n = b.outcomes.len();
     if n != side.counts.decls as usize || b.flags.len() != n || b.reads.len() != n {
@@ -282,10 +319,22 @@ fn brew(b: Brew) -> Result<String, String> {
                 return Err(format!("declaration {i}: read entry {r} names no part of a constant of the file"));
             }
         }
+        // Pestka resolves the names once. Spell out the same prefix
+        // dependencies for every trace, including names still absent.
+        let recheck = b.flags[i] & 2 != 0;
+        let mut absent = Vec::new();
+        if o == Outcome::Accepted && !recheck {
+            for (index, &place) in places.iter().enumerate() {
+                match place {
+                    Some((d, c)) if d < i as u32 => reads.push(Trace::read(c, kompot::Part::Sig)),
+                    _ => absent.push(index as u32),
+                }
+            }
+        }
         reads.sort_unstable();
         reads.dedup();
         outcomes.push(o);
-        traces.push(Trace { uncarryable: false, recheck: b.flags[i] & 2 != 0, untraced: false, reads, absent: Vec::new() });
+        traces.push(Trace { uncarryable: false, recheck, untraced: false, reads, absent });
     }
     let k = Kompot {
         binding: Binding { susz_sha256, carried_from: [0; 32] },

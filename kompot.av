@@ -27,7 +27,7 @@ operation end() -> Result<String, String>
     replay = recorded
 
 operation brew(out: String, susz: String, version: String, settings: String, workers: Int, consts: List<Int>, outcomes: List<Int>, flags: List<Int>, reads: List<String>) -> Result<String, String>
-    ? "Writes the Kompot file out bound to the pinned Susz file susz, after end said the pins hold: one outcome, trace flags and read entries (const << 2 | part, five 7-bit digits each, least significant first, as the characters of a string) per declaration, implicit built-ins set; consts, each declaration's number of constants as Pestka numbers them, must be the Susz file's; a line saying what was written, or why it was not."
+    ? "Writes the Kompot file out bound to the pinned Susz file susz, after end said the pins hold: one outcome, trace flags and read entries (const << 2 | part, five 7-bit digits each, least significant first, as the characters of a string) per declaration, built-in reads and absences added for its prefix; consts, each declaration's number of constants as Pestka numbers them, must be the Susz file's; a line saying what was written, or why it was not."
     oracle = generativeOutput
     replay = recorded
 

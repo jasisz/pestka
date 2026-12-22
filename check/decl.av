@@ -568,6 +568,20 @@ verify literalsPlaced
     literalsPlaced([axiomNamed("Nat", false), axiomNamed("x", false), axiomNamed("String", false)], 0, [Core.Names.str(Core.Names.anon(), "Nat"), Core.Names.str(Core.Names.anon(), "String")]) => 2
     literalsPlaced([axiomNamed("Nat", true), axiomNamed("String", false)], 0, [Core.Names.str(Core.Names.anon(), "Nat"), Core.Names.str(Core.Names.anon(), "String")]) => -1
 
+decision ExplicitBuiltinReads
+    date = "2026-12-22"
+    reason =
+        "Pestka resolves known names once. The implicit list in Kompot"
+        "section 3.1 stops at 39 names. A byte literal also needs ByteArray,"
+        "Array, Array.mk, UInt8 and UInt8.ofNat. The pinned MAIN gives the"
+        "host their positions by canonical name. For every trace it writes"
+        "the visible signatures and the names still absent at that point."
+        "The signature of ByteArray includes its own constructor. The"
+        "native decisions are also in the settings (NativeSetInKompot)."
+    chosen = "ExplicitBuiltinReads"
+    rejected = ["ImplicitBuiltinsWithExtraNames"]
+    impacts = [initialRun, kompotStep, tracedOf]
+
 decision LiteralsNeedTheBuiltins
     date = "2026-12-08"
     reason =
@@ -595,8 +609,8 @@ decision LiteralsNeedTheBuiltins
         "types it (hunt_natInPropLiteral, hunt_litRecMutualNatHonest in"
         "tests/export). For the later change to binary arithmetic see"
         "NativeAfterEquations in Check.NatOps. Kompot"
-        "reads every one of those names in every declaration (implicit"
-        "built-ins), so a changed shape rechecks all."
+        "reads every one of those names in every declaration. See"
+        "ExplicitBuiltinReads for the traces since Susz 0.8."
     chosen = "LiteralsNeedTheBuiltins"
     rejected = ["ShapeAtEachLiteral", "LiteralTypeOnTrust"]
     impacts = [admit, natOther, stringOther, natShaped, stringShaped]
