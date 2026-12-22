@@ -275,7 +275,7 @@ fn smallNode(op: Step, e: Expr, offset: Core.Exprs.Depth) -> Expr
         Expr.App(_, f, a) -> Core.Exprs.app(small(op, f, offset), small(op, a, offset))
         Expr.Lam(_, t, b) -> Core.Exprs.lam(Core.Names.anon(), small(op, t, offset), small(op, b, Core.Exprs.deeper(offset)), Binder.Default)
         Expr.Pi(_, t, b) -> Core.Exprs.pi(Core.Names.anon(), small(op, t, offset), small(op, b, Core.Exprs.deeper(offset)), Binder.Default)
-        Expr.Let(_, t, v, b) -> Core.Exprs.letE(Core.Names.anon(), small(op, t, offset), small(op, v, offset), small(op, b, Core.Exprs.deeper(offset)))
+        Expr.Let(_, nd, t, v, b) -> Core.Exprs.letWith(Core.Names.anon(), small(op, t, offset), small(op, v, offset), small(op, b, Core.Exprs.deeper(offset)), nd)
         Expr.Proj(_, s, i, x) -> Core.Exprs.proj(s, i, small(op, x, offset))
         _ -> e
 
@@ -316,7 +316,7 @@ fn build(op: Step, e: Expr, offset: Core.Exprs.Depth, memo: Map<Core.Exprs.Key, 
         Expr.App(_, f, a) -> buildApp(op, f, a, offset, memo)
         Expr.Lam(_, t, b) -> buildBinder(op, Core.Names.anon(), t, b, Binder.Default, offset, memo, true)
         Expr.Pi(_, t, b) -> buildBinder(op, Core.Names.anon(), t, b, Binder.Default, offset, memo, false)
-        Expr.Let(_, t, v, b) -> buildLet(op, Core.Names.anon(), t, v, b, offset, memo)
+        Expr.Let(_, nd, t, v, b) -> buildLet(nd, op, Core.Names.anon(), t, v, b, offset, memo)
         Expr.Proj(_, s, i, x) -> buildProj(op, s, i, x, offset, memo)
         _ -> SR(e = e, memo = memo)
 
@@ -343,15 +343,15 @@ fn buildBinder(op: Step, n: Name, t: Expr, b: Expr, bi: Binder, offset: Core.Exp
 verify buildBinder
     buildBinder(stepFor(Op.Lift(1)), Core.Names.anon(), Core.Exprs.bvar(0), Core.Exprs.bvar(0), Binder.Default, Core.Exprs.depthZero(), {}, true).e => Core.Exprs.lam(Core.Names.anon(), Core.Exprs.bvar(1), Core.Exprs.bvar(0), Binder.Default)
 
-fn buildLet(op: Step, n: Name, t: Expr, v: Expr, b: Expr, offset: Core.Exprs.Depth, memo: Map<Core.Exprs.Key, Tuple<Expr, Expr>>) -> SR
+fn buildLet(nd: Bool, op: Step, n: Name, t: Expr, v: Expr, b: Expr, offset: Core.Exprs.Depth, memo: Map<Core.Exprs.Key, Tuple<Expr, Expr>>) -> SR
     ? "Type and value at this depth, body one deeper."
     rt = go(op, t, offset, memo)
     rv = go(op, v, offset, rt.memo)
     rb = go(op, b, Core.Exprs.deeper(offset), rv.memo)
-    SR(e = Core.Exprs.letE(n, rt.e, rv.e, rb.e), memo = rb.memo)
+    SR(e = Core.Exprs.letWith(n, rt.e, rv.e, rb.e, nd), memo = rb.memo)
 
 verify buildLet
-    buildLet(stepFor(Op.Lift(1)), Core.Names.anon(), Core.Exprs.bvar(0), Core.Exprs.bvar(0), Core.Exprs.bvar(1), Core.Exprs.depthZero(), {}).e => Core.Exprs.letE(Core.Names.anon(), Core.Exprs.bvar(1), Core.Exprs.bvar(1), Core.Exprs.bvar(2))
+    buildLet(false, stepFor(Op.Lift(1)), Core.Names.anon(), Core.Exprs.bvar(0), Core.Exprs.bvar(0), Core.Exprs.bvar(1), Core.Exprs.depthZero(), {}).e => Core.Exprs.letE(Core.Names.anon(), Core.Exprs.bvar(1), Core.Exprs.bvar(1), Core.Exprs.bvar(2))
 
 fn buildProj(op: Step, s: Name, i: Int, x: Expr, offset: Core.Exprs.Depth, memo: Map<Core.Exprs.Key, Tuple<Expr, Expr>>) -> SR
     ? "The projected structure."
@@ -543,7 +543,7 @@ fn applySpec(op: Op, e: Expr, offset: Int) -> Expr
         Expr.App(_, f, a) -> Core.Exprs.app(applySpec(op, f, offset), applySpec(op, a, offset))
         Expr.Lam(_, t, b) -> Core.Exprs.lam(Core.Names.anon(), applySpec(op, t, offset), applySpec(op, b, offset + 1), Binder.Default)
         Expr.Pi(_, t, b) -> Core.Exprs.pi(Core.Names.anon(), applySpec(op, t, offset), applySpec(op, b, offset + 1), Binder.Default)
-        Expr.Let(_, t, v, b) -> Core.Exprs.letE(Core.Names.anon(), applySpec(op, t, offset), applySpec(op, v, offset), applySpec(op, b, offset + 1))
+        Expr.Let(_, nd, t, v, b) -> Core.Exprs.letWith(Core.Names.anon(), applySpec(op, t, offset), applySpec(op, v, offset), applySpec(op, b, offset + 1), nd)
         Expr.Proj(_, sn, i, x) -> Core.Exprs.proj(sn, i, applySpec(op, x, offset))
         _ -> e
 
@@ -697,7 +697,7 @@ fn lsmall(e: Expr, ps: List<Name>, us: List<Level>) -> Expr
             Expr.App(_, f, a) -> Core.Exprs.app(lsmall(f, ps, us), lsmall(a, ps, us))
             Expr.Lam(_, t, b) -> Core.Exprs.lam(Core.Names.anon(), lsmall(t, ps, us), lsmall(b, ps, us), Binder.Default)
             Expr.Pi(_, t, b) -> Core.Exprs.pi(Core.Names.anon(), lsmall(t, ps, us), lsmall(b, ps, us), Binder.Default)
-            Expr.Let(_, t, v, b) -> Core.Exprs.letE(Core.Names.anon(), lsmall(t, ps, us), lsmall(v, ps, us), lsmall(b, ps, us))
+            Expr.Let(_, nd, t, v, b) -> Core.Exprs.letWith(Core.Names.anon(), lsmall(t, ps, us), lsmall(v, ps, us), lsmall(b, ps, us), nd)
             Expr.Proj(_, s, i, x) -> Core.Exprs.proj(s, i, lsmall(x, ps, us))
             _ -> e
 
@@ -719,7 +719,7 @@ fn levelNode(e: Expr, ps: List<Name>, us: List<Level>, memo: Map<Core.Exprs.Key,
         Expr.App(_, f, a) -> lapp(lgo(f, ps, us, memo), a, ps, us)
         Expr.Lam(_, t, b) -> lbinder(lgo(t, ps, us, memo), Core.Names.anon(), b, Binder.Default, ps, us, true)
         Expr.Pi(_, t, b) -> lbinder(lgo(t, ps, us, memo), Core.Names.anon(), b, Binder.Default, ps, us, false)
-        Expr.Let(_, t, v, b) -> llet(lgo(t, ps, us, memo), Core.Names.anon(), v, b, ps, us)
+        Expr.Let(_, nd, t, v, b) -> llet(nd, lgo(t, ps, us, memo), Core.Names.anon(), v, b, ps, us)
         Expr.Proj(_, s, i, x) -> lproj(lgo(x, ps, us, memo), s, i)
         _ -> SR(e = e, memo = memo)
 
@@ -744,14 +744,14 @@ fn lbinder(rt: SR, n: Name, b: Expr, bi: Binder, ps: List<Name>, us: List<Level>
 verify lbinder
     lbinder(SR(e = Core.Exprs.bvar(0), memo = {}), Core.Names.anon(), Core.Exprs.bvar(0), Binder.Default, [], [], false).e => Core.Exprs.pi(Core.Names.anon(), Core.Exprs.bvar(0), Core.Exprs.bvar(0), Binder.Default)
 
-fn llet(rt: SR, n: Name, v: Expr, b: Expr, ps: List<Name>, us: List<Level>) -> SR
+fn llet(nd: Bool, rt: SR, n: Name, v: Expr, b: Expr, ps: List<Name>, us: List<Level>) -> SR
     ? "Value and body after the type."
     rv = lgo(v, ps, us, rt.memo)
     rb = lgo(b, ps, us, rv.memo)
-    SR(e = Core.Exprs.letE(n, rt.e, rv.e, rb.e), memo = rb.memo)
+    SR(e = Core.Exprs.letWith(n, rt.e, rv.e, rb.e, nd), memo = rb.memo)
 
 verify llet
-    llet(SR(e = Core.Exprs.bvar(0), memo = {}), Core.Names.anon(), Core.Exprs.bvar(0), Core.Exprs.bvar(0), [], []).e => Core.Exprs.letE(Core.Names.anon(), Core.Exprs.bvar(0), Core.Exprs.bvar(0), Core.Exprs.bvar(0))
+    llet(false, SR(e = Core.Exprs.bvar(0), memo = {}), Core.Names.anon(), Core.Exprs.bvar(0), Core.Exprs.bvar(0), [], []).e => Core.Exprs.letE(Core.Names.anon(), Core.Exprs.bvar(0), Core.Exprs.bvar(0), Core.Exprs.bvar(0))
 
 fn lproj(r: SR, s: Name, i: Int) -> SR
     ? "Rebuilds the projection."
@@ -803,7 +803,7 @@ fn looseAt(e: Expr, i: Int) -> Bool
             Expr.App(_, f, a) -> Bool.or(looseAt(f, i), looseAt(a, i))
             Expr.Lam(_, t, b) -> Bool.or(looseAt(t, i), looseAt(b, i + 1))
             Expr.Pi(_, t, b) -> Bool.or(looseAt(t, i), looseAt(b, i + 1))
-            Expr.Let(_, t, v, b) -> Bool.or(looseAt(t, i), Bool.or(looseAt(v, i), looseAt(b, i + 1)))
+            Expr.Let(_, _, t, v, b) -> Bool.or(looseAt(t, i), Bool.or(looseAt(v, i), looseAt(b, i + 1)))
             Expr.Proj(_, _, _, x) -> looseAt(x, i)
             _ -> false
 
@@ -828,7 +828,7 @@ fn looseFrom(e: Expr, off: Int) -> Bool
             Expr.App(_, f, a) -> Bool.or(looseFrom(f, off), looseFrom(a, off))
             Expr.Lam(_, t, b) -> Bool.or(looseFrom(t, off), looseFrom(b, off + 1))
             Expr.Pi(_, t, b) -> Bool.or(looseFrom(t, off), looseFrom(b, off + 1))
-            Expr.Let(_, t, v, b) -> Bool.or(looseFrom(t, off), Bool.or(looseFrom(v, off), looseFrom(b, off + 1)))
+            Expr.Let(_, _, t, v, b) -> Bool.or(looseFrom(t, off), Bool.or(looseFrom(v, off), looseFrom(b, off + 1)))
             Expr.Proj(_, _, _, x) -> looseFrom(x, off)
             _ -> false
 

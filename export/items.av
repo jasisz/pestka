@@ -5,8 +5,8 @@ module Items
         "value is built from values already in the tables and every shared"
         "subterm stays shared. mdata is transparent to the kernel and"
         "resolves to the expression it wraps."
-    exposes [nameLine, levelLine, exprLine, appAt, binderAt, nameStrAt, nameNumAt, succAdded, paramAdded, levelsRead, sortAt, constAt, letAt, natOf]
-    depends [Json.Line, Json.Access, Core.Names, Core.Levels, Core.Univ, Core.Exprs, Export.Tables]
+    exposes [nameLine, levelLine, exprLine, appAt, binderAt, nameStrAt, nameNumAt, succAdded, paramAdded, levelsRead, sortAt, constAt, letAt, natOf, byteArrayOf]
+    depends [Bytes, Json.Line, Json.Access, Core.Names, Core.Levels, Core.Univ, Core.Exprs, Export.Tables]
     effects []
 
 fn otherKey(fs: List<Tuple<String, J>>, index: String) -> String
@@ -160,6 +160,7 @@ fn exprOf(t: Tables, kind: String, fs: List<Tuple<String, J>>) -> Result<Expr, S
         "letE" -> letOf(t, Json.Access.obj(fs, "letE")?)
         "proj" -> projOf(t, Json.Access.obj(fs, "proj")?)
         "natVal" -> natOf(Json.Access.text(fs, "natVal")?)
+        "byteArrayVal" -> Result.Ok(Core.Exprs.bytesLit(byteArrayOf(Json.Access.text(fs, "byteArrayVal")?)?))
         "strVal" -> Result.Ok(Core.Exprs.strLit(Json.Access.text(fs, "strVal")?))
         "mdata" -> Export.Tables.expr(t, Json.Access.int(Json.Access.obj(fs, "mdata")?, "expr")?)
         k -> Result.Err("unknown expression kind '{k}'")
@@ -168,6 +169,44 @@ verify exprOf
     exprOf(Export.Tables.empty(), "natVal", [("natVal", J.JStr("100000000000000023456789"))]) => Result.Ok(Core.Exprs.natLit(100000000000000023456789))
     exprOf(Export.Tables.empty(), "sort", [("sort", J.JInt(0))]) => Result.Ok(Core.Exprs.sort(Level.Zero))
     exprOf(Export.Tables.empty(), "fvar", []) => Result.Err("unknown expression kind 'fvar'")
+
+fn byteArrayOf(s: String) -> Result<Bytes, String>
+    ? "Susz Appendix E. The JSON string has already been unescaped."
+    b = String.toUtf8(s)
+    match Int.mod(Bytes.len(b), 2) == 0
+        true -> hexPairs(b, Bytes.len(b), [])
+        false -> Result.Err("odd number of digits in byteArrayVal")
+
+verify byteArrayOf
+    byteArrayOf("") => Result.Ok(Bytes.fromList([]))
+    byteArrayOf("00ff0a") => Result.Ok(Bytes.fromList([0, 255, 10]))
+    byteArrayOf("a") => Result.Err("odd number of digits in byteArrayVal")
+    byteArrayOf("0A") => Result.Err("expected lowercase hexadecimal in byteArrayVal")
+
+fn hexPairs(b: Bytes, end: Int, acc: List<Int>) -> Result<Bytes, String>
+    ? "Decode pairs from the right so the resulting list is in file order."
+    match end == 0
+        true -> Bytes.fromList(acc)
+        false -> match hexDigit(Option.withDefault(Bytes.get(b, end - 2), 0))
+            -1 -> Result.Err("expected lowercase hexadecimal in byteArrayVal")
+            high -> match hexDigit(Option.withDefault(Bytes.get(b, end - 1), 0))
+                -1 -> Result.Err("expected lowercase hexadecimal in byteArrayVal")
+                low -> hexPairs(b, end - 2, List.prepend(high * 16 + low, acc))
+
+verify hexPairs
+    hexPairs(String.toUtf8("10"), 2, []) => Result.Ok(Bytes.fromList([16]))
+
+fn hexDigit(c: Int) -> Int
+    ? "Only ASCII digits and a through f. Anything else gives -1."
+    match Bool.and(c >= 48, c <= 57)
+        true -> c - 48
+        false -> match Bool.and(c >= 97, c <= 102)
+            true -> c - 87
+            false -> -1
+
+verify hexDigit
+    hexDigit(102) => 15
+    hexDigit(65) => -1
 
 fn natOf(digits: String) -> Result<Expr, String>
     ? "A Nat literal from its decimal digits; a sign or anything else is an error."
@@ -289,27 +328,27 @@ verify binderInfo
     binderInfo("x") => Result.Err("unknown binderInfo 'x'")
 
 fn letOf(t: Tables, o: List<Tuple<String, J>>) -> Result<Expr, String>
-    ? "A let; nondep only matters to elaboration and is not kept."
+    ? "A let with its nondep flag."
     n = Export.Tables.name(t, Json.Access.int(o, "name")?)?
     ty = Export.Tables.expr(t, Json.Access.int(o, "type")?)?
     v = Export.Tables.expr(t, Json.Access.int(o, "value")?)?
-    Result.Ok(Core.Exprs.letE(n, ty, v, Export.Tables.expr(t, Json.Access.int(o, "body")?)?))
+    Result.Ok(Core.Exprs.letWith(n, ty, v, Export.Tables.expr(t, Json.Access.int(o, "body")?)?, Json.Access.bool(o, "nondep")?))
 
 verify letOf
     letOf(Export.Tables.empty(), [("name", J.JInt(0)), ("type", J.JInt(0))]) => Result.Err("unknown expression index 0")
 
-fn letAt(t: Tables, ie: Int, name: Int, ty: Int, value: Int, body: Int) -> Result<Tables, String>
+fn letAt(t: Tables, ie: Int, name: Int, ty: Int, value: Int, body: Int, nd: Bool) -> Result<Tables, String>
     ? "Defines expression ie as a let, as a letE line does, its parts looked up in the order letOf looks them up."
     n = Export.Tables.name(t, name)?
     tt = Export.Tables.expr(t, ty)?
     v = Export.Tables.expr(t, value)?
-    e = Core.Exprs.letE(n, tt, v, Export.Tables.expr(t, body)?)
+    e = Core.Exprs.letWith(n, tt, v, Export.Tables.expr(t, body)?, nd)
     Export.Tables.addExpr(t, ie, e)
 
 verify letAt
-    letAt(Export.Tables.empty(), 1, 0, 0, 0, 0) => Result.Err("unknown expression index 0")
-    letAt(Export.Tables.empty(), 1, 4, 0, 0, 0) => Result.Err("unknown name index 4")
-    Result.withDefault(letAt(Result.withDefault(Export.Tables.addExpr(Export.Tables.empty(), 0, Core.Exprs.bvar(0)), Export.Tables.empty()), 1, 0, 0, 0, 0), Export.Tables.empty()).nextExpr => 2
+    letAt(Export.Tables.empty(), 1, 0, 0, 0, 0, false) => Result.Err("unknown expression index 0")
+    letAt(Export.Tables.empty(), 1, 4, 0, 0, 0, false) => Result.Err("unknown name index 4")
+    Result.withDefault(letAt(Result.withDefault(Export.Tables.addExpr(Export.Tables.empty(), 0, Core.Exprs.bvar(0)), Export.Tables.empty()), 1, 0, 0, 0, 0, false), Export.Tables.empty()).nextExpr => 2
 
 fn projOf(t: Tables, o: List<Tuple<String, J>>) -> Result<Expr, String>
     ? "A projection out of a structure."

@@ -236,6 +236,7 @@ fn inferCore(st: St, e: Expr, env: List<Expr>, only: Bool) -> Result<RE, Fail>
         Expr.Pi -> piLoop(st, e, env, [], [], only)
         Expr.Let -> letLoop(st, e, env, [], only)
         Expr.NatLit(_, n) -> inferNatLit(st, n)
+        Expr.BytesLit -> Result.Err(Fail.Decline("byte array literal"))
         Expr.StrLit -> litType(st, Check.Lits.string, st.env.stringOther)
         Expr.Proj(_, s, i, x) -> inferProj(st, s, i, x, env, only)
 
@@ -1038,8 +1039,8 @@ fn fitsWithinNode(t: Expr, d: Expr, subst: List<Expr>, off: Int, left: Int) -> I
         Expr.Pi(_, dt, db) -> match t
             Expr.Pi(_, tt, tb) -> fitsWithin(tb, db, subst, off + 1, fitsWithin(tt, dt, subst, off, left))
             _ -> -1
-        Expr.Let(_, dt, dv, db) -> match t
-            Expr.Let(_, tt, tv, tb) -> fitsWithin(tb, db, subst, off + 1, fitsWithin(tv, dv, subst, off, fitsWithin(tt, dt, subst, off, left)))
+        Expr.Let(_, _, dt, dv, db) -> match t
+            Expr.Let(_, _, tt, tv, tb) -> fitsWithin(tb, db, subst, off + 1, fitsWithin(tv, dv, subst, off, fitsWithin(tt, dt, subst, off, left)))
             _ -> -1
         Expr.Proj(_, s, i, dx) -> match t
             Expr.Proj(_, s2, i2, tx) -> match Bool.and(s == s2, i == i2)
@@ -1074,8 +1075,8 @@ fn fitsNode(t: Expr, d: Expr, subst: List<Expr>, off: Int) -> Bool
         Expr.Pi(_, dt, db) -> match t
             Expr.Pi(_, tt, tb) -> Bool.and(fitsUnder(tt, dt, subst, off), fitsUnder(tb, db, subst, off + 1))
             _ -> false
-        Expr.Let(_, dt, dv, db) -> match t
-            Expr.Let(_, tt, tv, tb) -> Bool.and(Bool.and(fitsUnder(tt, dt, subst, off), fitsUnder(tv, dv, subst, off)), fitsUnder(tb, db, subst, off + 1))
+        Expr.Let(_, _, dt, dv, db) -> match t
+            Expr.Let(_, _, tt, tv, tb) -> Bool.and(Bool.and(fitsUnder(tt, dt, subst, off), fitsUnder(tv, dv, subst, off)), fitsUnder(tb, db, subst, off + 1))
             _ -> false
         Expr.Proj(_, s, i, dx) -> match t
             Expr.Proj(_, s2, i2, tx) -> Bool.and(Bool.and(s == s2, i == i2), fitsUnder(tx, dx, subst, off))
@@ -1198,7 +1199,7 @@ verify minstEach
 fn letLoop(st: St, e: Expr, rev: List<Expr>, ids: List<Int>, only: Bool) -> Result<RE, Fail>
     ? "Opens nested lets as let variables, then infers the body."
     match e
-        Expr.Let(_, t, v, b) -> letStep(st, Core.Names.anon(), Core.Subst.instantiate(t, rev), Core.Subst.instantiate(v, rev), b, rev, ids, only)
+        Expr.Let(_, _, t, v, b) -> letStep(st, Core.Names.anon(), Core.Subst.instantiate(t, rev), Core.Subst.instantiate(v, rev), b, rev, ids, only)
         _ -> letEnd(st, e, rev, ids, only)
 
 verify letLoop
@@ -1613,7 +1614,7 @@ fn coreWork(st: St, e: Expr, cheapRec: Bool, cheapProj: Bool) -> Result<RE, Fail
     ? "One whnfCore step by shape."
     match e
         Expr.App -> coreApp(st, e, Core.Apps.fnOf(e), Core.Apps.argsOf(e), cheapRec, cheapProj)
-        Expr.Let(_, _, v, b) -> whnfCore(st, Core.Subst.instantiate1(b, v), cheapRec, cheapProj)
+        Expr.Let(_, _, _, v, b) -> whnfCore(st, Core.Subst.instantiate1(b, v), cheapRec, cheapProj)
         Expr.Proj(_, s, i, x) -> coreProj(st, e, s, i, x, cheapRec, cheapProj)
         _ -> Result.Ok(RE(e = e, st = st))
 
@@ -2946,7 +2947,7 @@ fn lcore(st: St, t: Expr, env: List<Clo>, stack: List<Clo>, ms: MS, delta: Bool,
         Expr.BVar(_, i) -> match List.drop(env, Core.Exprs.indexValue(i))
             [c, .._] -> lclo(st, c, stack, ms, delta, cheapRec, cheapProj)
             [] -> Result.Ok(stuckMR(lstuckM(MX(e = Core.Exprs.bvar(Core.Exprs.indexValue(i) - List.len(env)), ms = ms), stack), st))
-        Expr.Let(_, _, v, body) -> lcore(st, body, List.prepend(closure(v, env, ms.next), env), stack, MS.update(ms, next = ms.next + 1), delta, cheapRec, cheapProj)
+        Expr.Let(_, _, _, v, body) -> lcore(st, body, List.prepend(closure(v, env, ms.next), env), stack, MS.update(ms, next = ms.next + 1), delta, cheapRec, cheapProj)
         Expr.FVar(_, id) -> lvar(st, t, Check.State.localValue(st.lctx, id), stack, ms, delta, cheapRec, cheapProj)
         Expr.Const(_, n, ls) -> lconst(st, t, ls, Check.State.lookup(st, n), stack, ms, delta, cheapRec, cheapProj)
         Expr.Proj(_, s, i, x) -> lproject(st, s, i, matTerm(x, env, ms), stack, delta, cheapRec, cheapProj)
@@ -5081,7 +5082,7 @@ fn betasNode(e: Expr, memo: Map<Core.Exprs.Key, Tuple<Expr, Option<Expr>>>) -> B
     match e
         Expr.App(_, _, _) -> betasApp(Core.Apps.fnOf(e), Core.Apps.argsOf(e), betasMemo(Core.Apps.fnOf(e), memo))
         Expr.Lam(_, t, b) -> betasLam(t, betasMemo(b, memo))
-        Expr.Let(_, t, v, b) -> betasLet(t, v, b, betasMemo(v, memo))
+        Expr.Let(_, nd, t, v, b) -> betasLet(nd, t, v, b, betasMemo(v, memo))
         Expr.Proj(_, s, i, x) -> betasProj(s, i, betasMemo(x, memo))
         _ -> BM(o = Option.None, memo = memo)
 
@@ -5124,13 +5125,13 @@ fn betasLam(t: Expr, rb: BM) -> BM
 verify betasLam
     betasLam(Core.Exprs.sort(Level.Zero), BM(o = Option.None, memo = {})).o => Option.None
 
-fn betasLet(t: Expr, v: Expr, b: Expr, rv: BM) -> BM
+fn betasLet(nd: Bool, t: Expr, v: Expr, b: Expr, rv: BM) -> BM
     ? "The value done; the body next."
     rb = betasMemo(b, rv.memo)
-    BM(o = letBetas(t, v, b, rv.o, rb.o), memo = rb.memo)
+    BM(o = letBetas(nd, t, v, b, rv.o, rb.o), memo = rb.memo)
 
 verify betasLet
-    betasLet(Core.Exprs.sort(Level.Zero), Core.Exprs.bvar(0), Core.Exprs.bvar(0), BM(o = Option.None, memo = {})).o => Option.None
+    betasLet(false, Core.Exprs.sort(Level.Zero), Core.Exprs.bvar(0), Core.Exprs.bvar(0), BM(o = Option.None, memo = {})).o => Option.None
 
 fn betasProj(s: Name, i: Int, rx: BM) -> BM
     ? "A projection of its structure done."
@@ -5144,7 +5145,7 @@ fn betasSmall(e: Expr) -> Option<Expr>
     match e
         Expr.App(_, _, _) -> appBetas(Core.Apps.fnOf(e), Core.Apps.argsOf(e), betasSmall(Core.Apps.fnOf(e)), betasAll(Core.Apps.argsOf(e), [], false))
         Expr.Lam(_, t, b) -> lamAround(t, betasSmall(b))
-        Expr.Let(_, t, v, b) -> letBetas(t, v, b, betasSmall(v), betasSmall(b))
+        Expr.Let(_, nd, t, v, b) -> letBetas(nd, t, v, b, betasSmall(v), betasSmall(b))
         Expr.Proj(_, s, i, x) -> projBetas(s, i, betasSmall(x))
         _ -> Option.None
 
@@ -5207,14 +5208,14 @@ fn lamAround(t: Expr, r: Option<Expr>) -> Option<Expr>
 verify lamAround
     lamAround(Core.Exprs.sort(Level.Zero), Option.None) => Option.None
 
-fn letBetas(t: Expr, v: Expr, b: Expr, rv: Option<Expr>, rb: Option<Expr>) -> Option<Expr>
+fn letBetas(nd: Bool, t: Expr, v: Expr, b: Expr, rv: Option<Expr>, rb: Option<Expr>) -> Option<Expr>
     ? "A let around a changed value or body."
     match Bool.and(rv == Option.None, rb == Option.None)
         true -> Option.None
-        false -> Option.Some(Core.Exprs.letE(Core.Names.anon(), t, Option.withDefault(rv, v), Option.withDefault(rb, b)))
+        false -> Option.Some(Core.Exprs.letWith(Core.Names.anon(), t, Option.withDefault(rv, v), Option.withDefault(rb, b), nd))
 
 verify letBetas
-    letBetas(Core.Exprs.sort(Level.Zero), Core.Exprs.bvar(0), Core.Exprs.bvar(0), Option.None, Option.None) => Option.None
+    letBetas(false, Core.Exprs.sort(Level.Zero), Core.Exprs.bvar(0), Core.Exprs.bvar(0), Option.None, Option.None) => Option.None
 
 fn projBetas(s: Name, i: Int, r: Option<Expr>) -> Option<Expr>
     ? "A projection of a changed term."
@@ -5510,7 +5511,7 @@ fn lbuild(e: Expr, off: Int, depth: Int, env: List<Clo>, ms: MS, memo: Memo) -> 
         Expr.App(_, f, a) -> lapp2(lgo(f, off, depth, env, ms, memo), a, off, depth, env)
         Expr.Lam(_, t, b) -> lbinder(lgo(t, off, depth, env, ms, memo), Core.Names.anon(), b, Binder.Default, off, depth, env, true)
         Expr.Pi(_, t, b) -> lbinder(lgo(t, off, depth, env, ms, memo), Core.Names.anon(), b, Binder.Default, off, depth, env, false)
-        Expr.Let(_, t, v, b) -> llet(lgo(t, off, depth, env, ms, memo), Core.Names.anon(), v, b, off, depth, env)
+        Expr.Let(_, nd, t, v, b) -> llet(nd, lgo(t, off, depth, env, ms, memo), Core.Names.anon(), v, b, off, depth, env)
         Expr.Proj(_, s, i, x) -> lproj2(lgo(x, off, depth, env, ms, memo), s, i)
         _ -> LS(e = e, ms = ms, memo = memo)
 
@@ -5535,14 +5536,14 @@ fn lbinder(rt: LS, n: Name, b: Expr, bi: Binder, off: Int, depth: Int, env: List
 verify lbinder
     lbinder(LS(e = Core.Exprs.sort(Level.Zero), ms = MS(next = 0, forced = {}), memo = Memo(map = {}, met = 0)), Core.Names.anon(), Core.Exprs.bvar(0), Binder.Default, 0, 0, [], true).e => Core.Exprs.lam(Core.Names.anon(), Core.Exprs.sort(Level.Zero), Core.Exprs.bvar(0), Binder.Default)
 
-fn llet(rt: LS, n: Name, v: Expr, b: Expr, off: Int, depth: Int, env: List<Clo>) -> LS
+fn llet(nd: Bool, rt: LS, n: Name, v: Expr, b: Expr, off: Int, depth: Int, env: List<Clo>) -> LS
     ? "The value at this depth, then the body one deeper."
     rv = lgo(v, off, depth, env, rt.ms, rt.memo)
     rb = lgo(b, off + 1, depth, env, rv.ms, rv.memo)
-    LS(e = Core.Exprs.letE(n, rt.e, rv.e, rb.e), ms = rb.ms, memo = rb.memo)
+    LS(e = Core.Exprs.letWith(n, rt.e, rv.e, rb.e, nd), ms = rb.ms, memo = rb.memo)
 
 verify llet
-    llet(LS(e = Core.Exprs.sort(Level.Zero), ms = MS(next = 0, forced = {}), memo = Memo(map = {}, met = 0)), Core.Names.anon(), Core.Exprs.natLit(1), Core.Exprs.bvar(0), 0, 0, []).e => Core.Exprs.letE(Core.Names.anon(), Core.Exprs.sort(Level.Zero), Core.Exprs.natLit(1), Core.Exprs.bvar(0))
+    llet(false, LS(e = Core.Exprs.sort(Level.Zero), ms = MS(next = 0, forced = {}), memo = Memo(map = {}, met = 0)), Core.Names.anon(), Core.Exprs.natLit(1), Core.Exprs.bvar(0), 0, 0, []).e => Core.Exprs.letE(Core.Names.anon(), Core.Exprs.sort(Level.Zero), Core.Exprs.natLit(1), Core.Exprs.bvar(0))
 
 fn lproj2(r: LS, s: Name, i: Int) -> LS
     ? "The projected structure rebuilt."
@@ -5670,7 +5671,7 @@ fn looseIndices(e: Expr, off: Int, acc: List<Int>) -> List<Int>
             Expr.App(_, f, a) -> looseIndices(a, off, looseIndices(f, off, acc))
             Expr.Lam(_, t, b) -> looseIndices(b, off + 1, looseIndices(t, off, acc))
             Expr.Pi(_, t, b) -> looseIndices(b, off + 1, looseIndices(t, off, acc))
-            Expr.Let(_, t, v, b) -> looseIndices(b, off + 1, looseIndices(v, off, looseIndices(t, off, acc)))
+            Expr.Let(_, _, t, v, b) -> looseIndices(b, off + 1, looseIndices(v, off, looseIndices(t, off, acc)))
             Expr.Proj(_, _, _, x) -> looseIndices(x, off, acc)
             _ -> acc
 

@@ -500,11 +500,11 @@ verify recorded
 fn flushRun(q: P, run: Int) -> P
     ? "The run record of the run expressions of the columns packed since the last record (ExprColumns)."
     match run > 0
-        true -> P.update(q, out = uv(List.prepend(20, q.out), run))
+        true -> P.update(q, out = uv(List.prepend(22, q.out), run))
         false -> q
 
 verify flushRun
-    flushRun(started("", ""), 3).out => [3, 20]
+    flushRun(started("", ""), 3).out => [3, 22]
     flushRun(started("", ""), 0).out => []
 
 fn ref(q: P, e: Int) -> Result<Int, String>
@@ -1145,6 +1145,13 @@ fn u64(acc: List<Int>, n: Int) -> List<Int>
 verify u64
     List.len(u64([], 1)) => 8
 
+fn bytesLiteral(acc: List<Int>, b: Bytes) -> List<Int>
+    ? "Tag 20, the length, then the octets in order."
+    bytesOnto(b, 0, Bytes.len(b), uv(List.prepend(20, acc), Bytes.len(b)))
+
+verify bytesLiteral
+    bytesLiteral([], Bytes.fromList([0, 255])) => [255, 0, 2, 20]
+
 fn text(acc: List<Int>, s: String) -> List<Int>
     ? "A string: its length in bytes, then its UTF-8 bytes."
     b = String.toUtf8(s)
@@ -1272,7 +1279,7 @@ fn defined(q: P, l: Line) -> Result<Line, String>
         Line.BVar(ie, _) -> keep(l, fresh(q.er, "expression", ie))
         Line.Sort(ie, _) -> keep(l, fresh(q.er, "expression", ie))
         Line.Const(ie, _, _) -> keep(l, fresh(q.er, "expression", ie))
-        Line.LetE(ie, _, _, _, _) -> keep(l, fresh(q.er, "expression", ie))
+        Line.LetE(ie, _, _, _, _, _) -> keep(l, fresh(q.er, "expression", ie))
         Line.NameStr(i, _, _) -> keep(l, fresh(q.nr, "name", i))
         Line.NameNum(i, _, _) -> keep(l, fresh(q.nr, "name", i))
         Line.LevelSucc(i, _) -> keep(l, fresh(q.lr, "level", i))
@@ -1314,7 +1321,7 @@ fn recordOf(q: P, l: Line) -> Result<P, String>
         Line.BVar(ie, k) -> Result.Ok(withExpr(q, ie, uv(List.prepend(7, q.out), u64Field(k)?)))
         Line.Sort(ie, lev) -> sort(q, ie, lev)
         Line.Const(ie, n, us) -> cnst(q, ie, n, us)
-        Line.LetE(ie, n, ty, v, b) -> letE(q, ie, n, ty, v, b)
+        Line.LetE(ie, n, ty, v, b, nd) -> letE(q, ie, n, ty, v, b, nd)
         Line.Thm(d) -> thm(q, d.name, d.params, d.ty, d.value, d.all)
         Line.Defn(d, h, s) -> defn(q, d.name, d.params, d.ty, d.value, h, s, d.all)
         Line.Obj(fs) -> obj(q, fs)
@@ -1371,16 +1378,19 @@ fn cnst(q: P, ie: Int, n: Int, us: List<Int>) -> Result<P, String>
 verify cnst
     Result.withDefault(cnst(P(path = "", out = [], written = 0, start = 0, names = 1, levels = 1, exprs = 0, decls = 0, nr = Ren(below = 1, m = {}), lr = Ren(below = 1, m = {}), er = Ren(below = 0, m = {}), needsFlags = false, kinds = 0), 0, 0, [0]), P(path = "", out = [], written = 0, start = 0, names = 1, levels = 1, exprs = 0, decls = 0, nr = Ren(below = 1, m = {}), lr = Ren(below = 1, m = {}), er = Ren(below = 0, m = {}), needsFlags = false, kinds = 0)).exprs => 1
 
-fn letE(q: P, ie: Int, n: Int, ty: Int, v: Int, b: Int) -> Result<P, String>
-    ? "13: the name, how far back the type, the value and the body are."
+fn letE(q: P, ie: Int, n: Int, ty: Int, v: Int, b: Int, nd: Bool) -> Result<P, String>
+    ? "13 or 21: the name, how far back the type, the value and the body are."
     nn = nm(q, n)?
     dt = back(q, ty)?
     dv = back(q, v)?
     db = back(q, b)?
-    Result.Ok(withExpr(q, ie, uv(uv(uv(uv(List.prepend(13, q.out), nn), dt), dv), db)))
+    tag = match nd
+        true -> 21
+        false -> 13
+    Result.Ok(withExpr(q, ie, uv(uv(uv(uv(List.prepend(tag, q.out), nn), dt), dv), db)))
 
 verify letE
-    letE(P(path = "", out = [], written = 0, start = 0, names = 2, levels = 2, exprs = 2, decls = 0, nr = Ren(below = 2, m = {}), lr = Ren(below = 2, m = {}), er = Ren(below = 2, m = {}), needsFlags = false, kinds = 0), 2, 0, 0, 1, 0) => Result.Ok(P(path = "", out = [2, 1, 2, 0, 13], written = 0, start = 0, names = 2, levels = 2, exprs = 3, decls = 0, nr = Ren(below = 2, m = {}), lr = Ren(below = 2, m = {}), er = Ren(below = 3, m = {}), needsFlags = false, kinds = 0))
+    letE(P(path = "", out = [], written = 0, start = 0, names = 2, levels = 2, exprs = 2, decls = 0, nr = Ren(below = 2, m = {}), lr = Ren(below = 2, m = {}), er = Ren(below = 2, m = {}), needsFlags = false, kinds = 0), 2, 0, 0, 1, 0, false) => Result.Ok(P(path = "", out = [2, 1, 2, 0, 13], written = 0, start = 0, names = 2, levels = 2, exprs = 3, decls = 0, nr = Ren(below = 2, m = {}), lr = Ren(below = 2, m = {}), er = Ren(below = 3, m = {}), needsFlags = false, kinds = 0))
 
 fn nameStr(q: P, i: Int, pre: Int, s: String) -> Result<P, String>
     ? "1: the prefix and the text."
@@ -1529,7 +1539,7 @@ fn obj(q: P, fs: List<Tuple<String, J>>) -> Result<P, String>
     match fs
         [(k, J.JObj(o))] -> declObj(q, k, o)
         _ -> match Json.Access.has(fs, "ie")
-            true -> exprObj(q, fresh(q.er, "expression", Json.Access.int(fs, "ie")?)?, oneKind(fs, ["ie", "app", "lam", "forallE", "bvar", "sort", "const", "letE", "natVal", "strVal", "proj", "mdata"])?)
+            true -> exprObj(q, fresh(q.er, "expression", Json.Access.int(fs, "ie")?)?, oneKind(fs, ["ie", "app", "lam", "forallE", "bvar", "sort", "const", "letE", "natVal", "strVal", "byteArrayVal", "proj", "mdata"])?)
             false -> match Json.Access.has(fs, "in")
                 true -> nameObj(q, fresh(q.nr, "name", Json.Access.int(fs, "in")?)?, fs)
                 false -> match Json.Access.has(fs, "il")
@@ -1702,9 +1712,11 @@ fn exprRarer(q: P, ie: Int, fs: List<Tuple<String, J>>) -> Result<P, String>
                 true -> Result.Ok(withExpr(q, ie, text(List.prepend(15, q.out), Json.Access.text(fs, "strVal")?)))
                 false -> match Json.Access.has(fs, "proj")
                     true -> projObj(q, ie, Json.Access.obj(fs, "proj")?)
-                    false -> match Json.Access.has(fs, "mdata")
-                        true -> mdataObj(q, ie, Json.Access.obj(fs, "mdata")?)
-                        false -> Result.Err("unknown expression kind")
+                    false -> match Json.Access.has(fs, "byteArrayVal")
+                        true -> Result.Ok(withExpr(q, ie, bytesLiteral(q.out, Export.Items.byteArrayOf(Json.Access.text(fs, "byteArrayVal")?)?)))
+                        false -> match Json.Access.has(fs, "mdata")
+                            true -> mdataObj(q, ie, Json.Access.obj(fs, "mdata")?)
+                            false -> Result.Err("unknown expression kind")
 
 verify exprRarer
     exprRarer(P(path = "", out = [], written = 0, start = 0, names = 1, levels = 1, exprs = 0, decls = 0, nr = Ren(below = 1, m = {}), lr = Ren(below = 1, m = {}), er = Ren(below = 0, m = {}), needsFlags = false, kinds = 0), 0, []) => Result.Err("unknown expression kind")
@@ -1759,12 +1771,12 @@ verify natLine
 fn letObj(q: P, ie: Int, o: List<Tuple<String, J>>) -> Result<P, String>
     ? "Name, type, value and body."
     _ = Json.Access.only(o, ["body", "name", "nondep", "type", "value"])?
-    letE(q, ie, Json.Access.int(o, "name")?, Json.Access.int(o, "type")?, Json.Access.int(o, "value")?, Json.Access.int(o, "body")?)
+    letE(q, ie, Json.Access.int(o, "name")?, Json.Access.int(o, "type")?, Json.Access.int(o, "value")?, Json.Access.int(o, "body")?, Json.Access.bool(o, "nondep")?)
 
 verify letObj
     letObj(P(path = "", out = [], written = 0, start = 0, names = 2, levels = 2, exprs = 3, decls = 0, nr = Ren(below = 2, m = {}), lr = Ren(below = 2, m = {}), er = Ren(below = 3, m = {}), needsFlags = false, kinds = 0), 3, [("body", J.JInt(2)), ("name", J.JInt(1)), ("nondep", J.JBool(false)), ("type", J.JInt(0)), ("value", J.JInt(1))]) => Result.Ok(P(path = "", out = [1, 2, 3, 1, 13], written = 0, start = 0, names = 2, levels = 2, exprs = 4, decls = 0, nr = Ren(below = 2, m = {}), lr = Ren(below = 2, m = {}), er = Ren(below = 4, m = {}), needsFlags = false, kinds = 0))
     letObj(P(path = "", out = [], written = 0, start = 0, names = 2, levels = 2, exprs = 3, decls = 0, nr = Ren(below = 2, m = {}), lr = Ren(below = 2, m = {}), er = Ren(below = 3, m = {}), needsFlags = false, kinds = 0), 3, [("body", J.JInt(2)), ("name", J.JInt(1)), ("type", J.JInt(0)), ("value", J.JInt(1)), ("x", J.JNull)]) => Result.Err("unknown key 'x' is not supported")
-    letObj(P(path = "", out = [], written = 0, start = 0, names = 2, levels = 2, exprs = 3, decls = 0, nr = Ren(below = 2, m = {}), lr = Ren(below = 2, m = {}), er = Ren(below = 3, m = {}), needsFlags = false, kinds = 0), 3, [("body", J.JInt(3)), ("name", J.JInt(1)), ("type", J.JInt(0)), ("value", J.JInt(1))]) => Result.Err("unknown expression index 3")
+    letObj(P(path = "", out = [], written = 0, start = 0, names = 2, levels = 2, exprs = 3, decls = 0, nr = Ren(below = 2, m = {}), lr = Ren(below = 2, m = {}), er = Ren(below = 3, m = {}), needsFlags = false, kinds = 0), 3, [("body", J.JInt(3)), ("name", J.JInt(1)), ("nondep", J.JBool(true)), ("type", J.JInt(0)), ("value", J.JInt(1))]) => Result.Err("unknown expression index 3")
 
 fn projObj(q: P, ie: Int, o: List<Tuple<String, J>>) -> Result<P, String>
     ? "Structure name, field index and how far back the structure is."

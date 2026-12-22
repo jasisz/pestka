@@ -187,7 +187,7 @@ fn reservedNew(e: Expr, seen: Map<Int, List<Expr>>) -> RS
         Expr.App(_, f, a) -> reservedThen(reservedSeen(f, seen), a)
         Expr.Lam(_, t, b) -> reservedThen(reservedSeen(t, seen), b)
         Expr.Pi(_, t, b) -> reservedThen(reservedSeen(t, seen), b)
-        Expr.Let(_, t, v, b) -> reservedThen(reservedThen(reservedSeen(t, seen), v), b)
+        Expr.Let(_, _, t, v, b) -> reservedThen(reservedThen(reservedSeen(t, seen), v), b)
         _ -> RS(hit = false, seen = seen)
 
 verify reservedNew
@@ -286,7 +286,7 @@ fn nestedNode(env: Env, names: List<Name>, e: Expr, rest: List<Expr>, seen: Map<
             false -> nestedWalk(env, names, List.prepend(Core.Apps.fnOf(e), List.concat(Core.Apps.argsOf(e), rest)), seen)
         Expr.Lam(_, t, b) -> nestedWalk(env, names, List.prepend(t, List.prepend(b, rest)), seen)
         Expr.Pi(_, t, b) -> nestedWalk(env, names, List.prepend(t, List.prepend(b, rest)), seen)
-        Expr.Let(_, t, v, b) -> nestedWalk(env, names, List.prepend(t, List.prepend(v, List.prepend(b, rest))), seen)
+        Expr.Let(_, _, t, v, b) -> nestedWalk(env, names, List.prepend(t, List.prepend(v, List.prepend(b, rest))), seen)
         Expr.Proj(_, _, _, x) -> nestedWalk(env, names, List.prepend(x, rest), seen)
         _ -> nestedWalk(env, names, rest, seen)
 

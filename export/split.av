@@ -398,7 +398,7 @@ decision ExprColumns
         "times 16, for a record; else 1 for an application, 2 to 5 for a"
         "lambda and 6 to 9 for a pi by binder, plus 16 times its name) and"
         "its two parts by absolute id, as u32 (U32). The records between"
-        "them carry a run record (tag 20, a count) where such expressions"
+        "them carry a run record (private tag 22, a count) where such expressions"
         "stood, so the last pass writes them in their place."
     chosen = "ExprColumns"
     rejected = ["RecordsForAll"]
@@ -618,7 +618,9 @@ fn skipRecord(b: Bytes, p: Pos) -> Pos
         12 -> skipN(b, next2(p), 3)
         14 -> skipText(b, next1(p))
         15 -> skipText(b, next1(p))
+        20 -> skipText(b, next1(p))
         13 -> skipN(b, next1(p), 4)
+        21 -> skipN(b, next1(p), 4)
         16 -> skipN(b, next1(p), 3)
         2 -> skipN(b, next1(p), 2)
         4 -> skipN(b, next1(p), 2)
@@ -1049,6 +1051,7 @@ fn walkRecord(b: Bytes, e: Ix, cs: Cols, owner: Own, nameF: Vector<Int>, levelF:
         11 -> walkNamed(b, e, cs, owner, nameF, levelF, o, rv(b, next2(p)), 2)
         12 -> walkNamed(b, e, cs, owner, nameF, levelF, o, rv(b, next2(p)), 2)
         13 -> walkNamed(b, e, cs, owner, nameF, levelF, o, rv(b, next1(p)), 3)
+        21 -> walkNamed(b, e, cs, owner, nameF, levelF, o, rv(b, next1(p)), 3)
         16 -> walkNamed(b, e, cs, owner, nameF, levelF, o, rv(b, next1(p)), 0)
         _ -> walkBack(b, ixStep(e.value - 1), cs, handed(b, p, e, owner, o), nameF, levelF)
 
@@ -1104,6 +1107,7 @@ fn handed(b: Bytes, p: Pos, e: Ix, owner: Own, o: Num) -> Own
         11 -> two(b, rv(b, rv(b, next2(p)).at), e, owner, o)
         12 -> two(b, rv(b, rv(b, next2(p)).at), e, owner, o)
         13 -> letParts(b, rv(b, rv(b, next1(p)).at), e, owner, o)
+        21 -> letParts(b, rv(b, rv(b, next1(p)).at), e, owner, o)
         16 -> one(rv(b, rv(b, rv(b, next1(p)).at).at), e, owner, o)
         17 -> one(rv(b, next1(p)), e, owner, o)
         _ -> owner
@@ -1246,6 +1250,8 @@ record W
     indexOn: Bool
     flagged: Bool
     norefl: Bool
+    hasBytes: Bool
+    hasNondep: Bool
 
 fn zeroes(w: W, name: Bool, level: Bool) -> W
     ? "The anonymous name and the level zero have no records: when a block names them, their frontier entries open the main block, 1 back from names 1 and levels 1."
@@ -1278,7 +1284,7 @@ verify zeroed
 
 fn fresh() -> W
     ? "Nothing written yet; names and levels start at 1, after the implicit 0."
-    W(main = [], mainChunks = [], mainBytes = 0, proofs = Bytes.fromList([]), proofChunks = [], proofBytes = 0, fN = 0, fL = 0, fE = 0, nameId = 1, levelId = 1, ei = Ix(value = 0), di = Ix(value = 0), mainNext = Ix(value = 0), lazy = 0, open = Vector.fromList([]), hold = acc0(), held = Ix(value = -1), ids = ids0(0), idx = [], lastDecl = 0, indexOn = false, flagged = false, norefl = false)
+    W(main = [], mainChunks = [], mainBytes = 0, proofs = Bytes.fromList([]), proofChunks = [], proofBytes = 0, fN = 0, fL = 0, fE = 0, nameId = 1, levelId = 1, ei = Ix(value = 0), di = Ix(value = 0), mainNext = Ix(value = 0), lazy = 0, open = Vector.fromList([]), hold = acc0(), held = Ix(value = -1), ids = ids0(0), idx = [], lastDecl = 0, indexOn = false, flagged = false, norefl = false, hasBytes = false, hasNondep = false)
 
 verify fresh
     fresh().nameId => 1
@@ -1408,14 +1414,14 @@ fn laid(meta: Bytes, names: Int, levels: Int, decls: Int, exprs: Int, w: W, know
     index = match ws.indexOn
         true -> [indexBytes(decls, ws.idx, known)?]
         false -> []
-    es = sectionEntries(ws.flagged, ws.norefl, ws.mainBytes, ws.lazy > 0, ws.proofBytes, ws.indexOn, Bytes.len(joinAll(index)), Bytes.len(meta))
+    es = sectionEntries(ws.flagged, ws.norefl, ws.hasBytes, ws.hasNondep, ws.mainBytes, ws.lazy > 0, ws.proofBytes, ws.indexOn, Bytes.len(joinAll(index)), Bytes.len(meta))
     tr = trailerBytes(names, levels, ws.mainNext.value, decls, es)?
     total = 16 + ws.mainBytes + ws.proofBytes + Bytes.len(joinAll(index)) + Bytes.len(meta) + Bytes.len(tr)
     Result.Ok(Laid(hd = hd, mains = List.reverse(ws.mainChunks), after = List.concat(proofs, List.concat(index, [meta, tr])), message = "names {names - 1}, levels {levels - 1}, expressions {exprs} ({ws.mainNext.value} in MAIN, {exprs - ws.mainNext.value} in {ws.lazy} proof blocks), declarations {decls}, frontier {ws.fN} names, {ws.fL} levels, {ws.fE} expressions, {total} bytes"))
 
 
-fn sectionEntries(flagged: Bool, norefl: Bool, mainLen: Int, hasProofs: Bool, proofsLen: Int, hasIndex: Bool, indexLen: Int, sourceLen: Int) -> List<Tuple<Int, Int>>
-    ? "Each section's id and length, in the order of the file: FLAGS, empty, when a block is flagged (kind 7 or 8), NOREFL, empty, when a block's types have no isReflexive (kind 8), MAIN, PROOFS, INDEX, SOURCE (SectionsAndDirectory)."
+fn sectionEntries(flagged: Bool, norefl: Bool, hasBytes: Bool, hasNondep: Bool, mainLen: Int, hasProofs: Bool, proofsLen: Int, hasIndex: Bool, indexLen: Int, sourceLen: Int) -> List<Tuple<Int, Int>>
+    ? "Each section's id and length, in the order of the file: FLAGS, empty, when a block is flagged (kind 7 or 8), NOREFL, empty, when a block's types have no isReflexive (kind 8), BYTEARRAY and NONDEP when used, MAIN, PROOFS, INDEX, SOURCE (SectionsAndDirectory)."
     p = match hasProofs
         true -> [(2, proofsLen)]
         false -> []
@@ -1428,12 +1434,19 @@ fn sectionEntries(flagged: Bool, norefl: Bool, mainLen: Int, hasProofs: Bool, pr
     r = match norefl
         true -> [(7, 0)]
         false -> []
-    List.concat(f, List.concat(r, List.concat(List.prepend((1, mainLen), p), List.concat(x, [(3, sourceLen)]))))
+    b = match hasBytes
+        true -> [(8, 0)]
+        false -> []
+    n = match hasNondep
+        true -> [(9, 0)]
+        false -> []
+    markers = List.concat(List.concat(f, r), List.concat(b, n))
+    List.concat(markers, List.concat(List.prepend((1, mainLen), p), List.concat(x, [(3, sourceLen)])))
 
 verify sectionEntries
-    sectionEntries(false, false, 10, false, 0, true, 4, 2) => [(1, 10), (5, 4), (3, 2)]
-    sectionEntries(true, false, 10, false, 0, false, 0, 2) => [(6, 0), (1, 10), (3, 2)]
-    sectionEntries(true, true, 10, false, 0, false, 0, 2) => [(6, 0), (7, 0), (1, 10), (3, 2)]
+    sectionEntries(false, false, false, false, 10, false, 0, true, 4, 2) => [(1, 10), (5, 4), (3, 2)]
+    sectionEntries(true, false, false, false, 10, false, 0, false, 0, 2) => [(6, 0), (1, 10), (3, 2)]
+    sectionEntries(true, true, false, false, 10, false, 0, false, 0, 2) => [(6, 0), (7, 0), (1, 10), (3, 2)]
 
 fn trailerBytes(names: Int, levels: Int, exprs: Int, decls: Int, es: List<Tuple<Int, Int>>) -> Result<Bytes, String>
     ? "The counts, the directory and the trailer's length and ZSUS (SectionsAndDirectory); a count past 2^32 - 1 refuses the file (Susz 1 spec, section 7.1)."
@@ -1465,8 +1478,8 @@ verify directoryOnto
     List.len(directoryOnto([], [(1, 3), (3, 2)], 16)) => 48
 
 fn flagsOf(id: Int) -> Int
-    ? "1, must be understood, for MAIN, PROOFS, FLAGS and NOREFL; 0 for the rest."
-    match Bool.or(id <= 2, Bool.or(id == 6, id == 7))
+    ? "1, must be understood, for MAIN, PROOFS, FLAGS, NOREFL, BYTEARRAY and NONDEP; 0 for the rest."
+    match Bool.or(id <= 2, Bool.and(id >= 6, id <= 9))
         true -> 1
         false -> 0
 
@@ -1697,7 +1710,9 @@ fn written(b: Bytes, p: Pos, end: Pos, w: W, owner: Vector<Vector<Num>>, nameF: 
 fn writtenAt(b: Bytes, p: Pos, end: Pos, w: W, owner: Vector<Vector<Num>>, nameF: Vector<Int>, levelF: Vector<Int>, cs: Cols, tag: Int) -> Result<W, String>
     ? "One record by its tag. An expression record is read once, by the function that writes it, which says where it ends (WrittenAsRead)."
     match tag
-        20 -> colsRun(b, rv(b, next1(p)), end, w, owner, nameF, levelF, cs)
+        22 -> colsRun(b, rv(b, next1(p)), end, w, owner, nameF, levelF, cs)
+        20 -> exprWritten(b, p, end, W.update(w, hasBytes = true), owner, nameF, levelF, cs, nget(owner, w.ei))
+        21 -> exprWritten(b, p, end, W.update(w, hasNondep = true), owner, nameF, levelF, cs, nget(owner, w.ei))
         18 -> declWritten(b, end, w, owner, nameF, levelF, cs, declOf(b, next1(p), w.ei.value))
         _ -> match tag <= 2
             true -> nameWritten(b, skipRecord(b, p), end, W.update(w, main = copied(w.main, b, p, skipRecord(b, p))), owner, nameF, levelF, cs, geti(nameF, w.nameId))
@@ -1767,6 +1782,7 @@ fn mainExpr(b: Bytes, p: Pos, e: Ix, next: Ix, ids: IdsW, acc: List<Int>) -> RA
         11 -> mainCopied(b, p, rv(b, next2(p)).at, 2, e, next, ids, acc)
         12 -> mainCopied(b, p, rv(b, next2(p)).at, 2, e, next, ids, acc)
         13 -> mainCopied(b, p, rv(b, next1(p)).at, 3, e, next, ids, acc)
+        21 -> mainCopied(b, p, rv(b, next1(p)).at, 3, e, next, ids, acc)
         16 -> mainCopied(b, p, skipN(b, next1(p), 2), 1, e, next, ids, acc)
         17 -> mainRefs(b, next1(p), 1, e, next, ids, List.prepend(17, acc))
         _ -> copiedTo(acc, b, p, skipRecord(b, p))
@@ -2034,6 +2050,7 @@ fn blockExpr(b: Bytes, p: Pos, e: Ix, o: Num, k: Ix, owner: Vector<Vector<Num>>,
         8 -> sortBlock(b, rv(b, next1(p)), levelF, acc)
         9 -> constBlock(b, p, nameF, levelF, acc)
         13 -> blockNamed(b, rv(b, next1(p)), 3, e, o, k, owner, ids, nameF, List.prepend(13, acc))
+        21 -> blockNamed(b, rv(b, next1(p)), 3, e, o, k, owner, ids, nameF, List.prepend(21, acc))
         16 -> projBlock(b, p, e, o, k, owner, ids, nameF, acc)
         _ -> copiedTo(acc, b, p, skipRecord(b, p))
 

@@ -462,12 +462,14 @@ verify entryKept
 
 
 fn flagsOf(id: Int) -> Int
-    ? "The flags of a known section: 1, must be understood, for MAIN, PROOFS, FLAGS and NOREFL, 0 for SOURCE, PAD and INDEX; -1 for an unknown id (HeaderAndDirectory)."
+    ? "The flags of a known section: 1, must be understood, for MAIN, PROOFS, FLAGS, NOREFL, BYTEARRAY and NONDEP, 0 for SOURCE, PAD and INDEX; -1 for an unknown id (HeaderAndDirectory)."
     match id
         1 -> 1
         2 -> 1
         6 -> 1
         7 -> 1
+        8 -> 1
+        9 -> 1
         3 -> 0
         4 -> 0
         5 -> 0
@@ -478,7 +480,9 @@ verify flagsOf
     flagsOf(5) => 0
     flagsOf(6) => 1
     flagsOf(7) => 1
-    flagsOf(8) => -1
+    flagsOf(8) => 1
+    flagsOf(9) => 1
+    flagsOf(10) => -1
 
 fn sectionKept(d: Dir, id: Int, off: Int, len: Int, at: Int, k1: Int) -> Dir
     ? "Where MAIN, PROOFS, INDEX, FLAGS, NOREFL and each PAD lie; SOURCE is not read, and INDEX only by a subset check (PartByIndex). FLAGS and NOREFL have no bytes to read: their entries announce flagged inductive blocks (kinds 7 and 8) and blocks without isReflexive (kind 8), and the length field of the first of them that is not empty, at at + 16 of entry k1, is where it is reported."
@@ -489,6 +493,8 @@ fn sectionKept(d: Dir, id: Int, off: Int, len: Int, at: Int, k1: Int) -> Dir
         5 -> Dir.update(d, index = off, indexLength = len)
         6 -> notEmpty(Dir.update(d, flags = off), "FLAGS", len, at, k1)
         7 -> notEmpty(Dir.update(d, norefl = off), "NOREFL", len, at, k1)
+        8 -> notEmpty(d, "BYTEARRAY", len, at, k1)
+        9 -> notEmpty(d, "NONDEP", len, at, k1)
         _ -> d
 
 verify sectionKept
@@ -499,7 +505,7 @@ verify sectionKept
     sectionKept(sectionKept(dir0(), 6, 16, 0, 40, 1), 7, 16, 3, 64, 2).flagsName => "NOREFL"
 
 fn notEmpty(d: Dir, name: String, len: Int, at: Int, k1: Int) -> Dir
-    ? "The first of FLAGS and NOREFL in directory order that holds bytes, to be reported once the directory is checked (Susz 1 spec, section 8.1, step 4)."
+    ? "The first marker section in directory order that holds bytes, to be reported once the directory is checked (Susz 1 spec, section 8.1, step 4)."
     match Bool.and(len > 0, d.flagsLength == 0)
         true -> Dir.update(d, flagsLength = len, flagsAt = at + 16, flagsEntry = k1, flagsName = name)
         false -> d
@@ -549,7 +555,7 @@ fn mainOf(src: Src, d: Dir) -> Outcome
 fn mainFrom(src: Src, d: Dir) -> Outcome
     ? "MAIN from its first chunk."
     ! [Disk.readBytesAt]
-    refill(Rd(src = src, b = Bytes.fromList([]), base = 0, stop = d.main + d.mainLength, n = 0), Tables.update(Export.Tables.empty(), proofBase = Int.max(d.proofs, 0), proofLength = d.proofsLength, flagsRequired = d.flags >= 0, noreflRequired = d.norefl >= 0), d.main, chunkBytes(), d)
+    refill(Rd(src = src, b = Bytes.fromList([]), base = 0, stop = d.main + d.mainLength, n = 0), Tables.update(Export.Tables.empty(), proofBase = Int.max(d.proofs, 0), proofLength = d.proofsLength, flagsRequired = d.flags >= 0, noreflRequired = d.norefl >= 0, allowBytes = List.contains(d.ids, 8), allowNondep = List.contains(d.ids, 9)), d.main, chunkBytes(), d)
 
 fn padChecked(src: Src, d: Dir, rest: List<Tuple<Int, Int>>, off: Int, i: Int) -> Outcome
     ? "The next PAD section, or the first byte of this one that is not zero."
@@ -689,7 +695,7 @@ type Blocks
 fn storeOf(t: Tables) -> Store
     ? "The frontier, and the declaration index of each of its names (FrontierAndRuleP)."
     names = List.reverse(t.outNames)
-    Store(names = Vector.fromList(names), levels = Vector.fromList(List.reverse(t.outLevels)), exprs = Vector.fromList(List.reverse(t.outExprs)), decls = Vector.fromList(declsOf(t.known, names, [])))
+    Store(allowBytes = t.allowBytes, allowNondep = t.allowNondep, names = Vector.fromList(names), levels = Vector.fromList(List.reverse(t.outLevels)), exprs = Vector.fromList(List.reverse(t.outExprs)), decls = Vector.fromList(declsOf(t.known, names, [])))
 
 verify storeOf
     Vector.len(storeOf(Export.Tables.empty()).decls) => 0
@@ -1211,7 +1217,13 @@ fn recordAt(t: Tables, b: Bytes, tag: Int, i: Pos) -> Done
         4 -> pair(t, b, vAt(b, i), true)
         5 -> pair(t, b, vAt(b, i), false)
         6 -> param(t, vAt(b, i))
-        13 -> letE(t, b, vAt(b, i))
+        13 -> letE(false, t, b, vAt(b, i))
+        20 -> match t.allowBytes
+            true -> bytesLitAt(t, b, vAt(b, i))
+            false -> Done.Bad("tag 20 without BYTEARRAY")
+        21 -> match t.allowNondep
+            true -> letE(true, t, b, vAt(b, i))
+            false -> Done.Bad("tag 21 without NONDEP")
         14 -> lit(t, b, vAt(b, i), true)
         15 -> lit(t, b, vAt(b, i), false)
         16 -> proj(t, b, vAt(b, i))
@@ -1220,6 +1232,8 @@ fn recordAt(t: Tables, b: Bytes, tag: Int, i: Pos) -> Done
         _ -> Done.Bad("unknown record tag {tag}")
 
 verify recordAt
+    recordAt(Export.Tables.empty(), Bytes.fromList([]), 20, Pos(value = 0)) => Done.Bad("tag 20 without BYTEARRAY")
+    recordAt(Export.Tables.empty(), Bytes.fromList([]), 21, Pos(value = 0)) => Done.Bad("tag 21 without NONDEP")
     recordAt(Export.Tables.empty(), Bytes.fromList([]), 99, Pos(value = 0)) => Done.Bad("unknown record tag 99")
     recordAt(Export.Tables.empty(), Bytes.fromList([0]), 7, Pos(value = 0)) => Done.Next(Result.withDefault(Export.Tables.addExpr(Export.Tables.empty(), 0, Core.Exprs.bvar(0)), Export.Tables.empty()), Pos(value = 1))
     recordAt(Export.Tables.empty(), Bytes.fromList([1, 1]), 10, Pos(value = 0)) => Done.Bad("unknown expression index -1")
@@ -1307,8 +1321,8 @@ fn cnst(t: Tables, b: Bytes, n: At) -> Done
 verify cnst
     cnst(Export.Tables.empty(), Bytes.fromList([0, 0]), At(value = 0, at = Pos(value = 1))) => Done.Next(Result.withDefault(Export.Tables.addExpr(Export.Tables.empty(), 0, Core.Exprs.cnst(Core.Names.anon(), [])), Export.Tables.empty()), Pos(value = 2))
 
-fn letE(t: Tables, b: Bytes, n: At) -> Done
-    ? "13: a let, its name, how far back its type, value and body are."
+fn letE(nd: Bool, t: Tables, b: Bytes, n: At) -> Done
+    ? "13 or 21: a let, its name, how far back its type, value and body are."
     ty = vAt(b, n.at)
     v = vAt(b, ty.at)
     body = vAt(b, v.at)
@@ -1318,10 +1332,21 @@ fn letE(t: Tables, b: Bytes, n: At) -> Done
     bo = back(t, body.value)
     match Bool.or(Bool.or(n.at.value < 0, ty.at.value < 0), Bool.or(v.at.value < 0, body.at.value < 0))
         true -> cut(t, [n, ty, v, body])
-        false -> added(Export.Items.letAt(t, ie, n.value, ti, vi, bo), body.at)
+        false -> added(Export.Items.letAt(t, ie, n.value, ti, vi, bo, nd), body.at)
 
 verify letE
-    letE(Export.Tables.empty(), Bytes.fromList([0, 1, 1, 1]), At(value = 0, at = Pos(value = 1))) => Done.Bad("unknown expression index -1")
+    letE(false, Export.Tables.empty(), Bytes.fromList([0, 1, 1, 1]), At(value = 0, at = Pos(value = 1))) => Done.Bad("unknown expression index -1")
+
+fn bytesLitAt(t: Tables, b: Bytes, n: At) -> Done
+    ? "20, a length and raw octets. As for a string, retry a short chunk."
+    match n.at.value < 0
+        true -> cut(t, [n])
+        false -> match inChunk(b, n)
+            false -> Done.Short(t)
+            true -> added(Export.Tables.addExpr(t, t.nextExpr, Core.Exprs.bytesLit(Bytes.take(Bytes.drop(b, n.at.value), n.value))), orNone(posOf(n.at.value + n.value)))
+
+verify bytesLitAt
+    bytesLitAt(Export.Tables.empty(), Bytes.fromList([1]), At(value = 1, at = Pos(value = 1))) => Done.Short(Export.Tables.empty())
 
 fn lit(t: Tables, b: Bytes, n: At, isNat: Bool) -> Done
     ? "14 a Nat by its minimal little-endian bytes (NatAsBytes), 15 a string; a literal past the chunk is read again."

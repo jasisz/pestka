@@ -20,6 +20,8 @@ module Lazy
     effects []
 
 record Store
+    allowBytes: Bool
+    allowNondep: Bool
     names: Vector<Name>
     levels: Vector<Level>
     exprs: Vector<Expr>
@@ -69,7 +71,7 @@ type Decoded
 
 fn emptyStore() -> Store
     ? "No frontier."
-    Store(names = Vector.fromList([]), levels = Vector.fromList([]), exprs = Vector.fromList([]), decls = Vector.fromList([]))
+    Store(allowBytes = false, allowNondep = false, names = Vector.fromList([]), levels = Vector.fromList([]), exprs = Vector.fromList([]), decls = Vector.fromList([]))
 
 verify emptyStore
     Vector.len(emptyStore().names) => 0
@@ -402,7 +404,7 @@ fn levelAt(s: Store, bd: Bounds, i: Int) -> Option<Level>
         false -> Option.None
 
 fn recordOf(s: Store, b: Bytes, xs: Vector<Expr>, k: Int, bd: Bounds, tag: Int, i: LPos) -> Step
-    ? "The record with tag, its fields at i; applications first, the most common. A block holds expression records only, tags 7 to 16 (Susz 1 spec, section 6)."
+    ? "The record with tag, its fields at i; applications first, the most common. A block holds expression records only, tags 7 to 16, 20 and 21 (Susz 1 spec, section 6)."
     match tag
         10 -> appOf(s, xs, k, bd, b, vAt(b, i))
         11 -> binderOf(s, b, xs, k, bd, i, true)
@@ -410,7 +412,13 @@ fn recordOf(s: Store, b: Bytes, xs: Vector<Expr>, k: Int, bd: Bounds, tag: Int, 
         7 -> bvarOf(vAt(b, i))
         9 -> constOf(s, b, bd, vAt(b, i))
         8 -> sortOf(s, bd, vAt(b, i))
-        13 -> letOf(s, b, xs, k, bd, vAt(b, i))
+        13 -> letOf(false, s, b, xs, k, bd, vAt(b, i))
+        20 -> match s.allowBytes
+            true -> bytesOf(b, vAt(b, i))
+            false -> Step.Bad("tag 20 without BYTEARRAY")
+        21 -> match s.allowNondep
+            true -> letOf(true, s, b, xs, k, bd, vAt(b, i))
+            false -> Step.Bad("tag 21 without NONDEP")
         14 -> natOf(b, vAt(b, i))
         15 -> strOf(b, vAt(b, i))
         16 -> projOf(s, b, xs, k, bd, vAt(b, i))
@@ -508,16 +516,16 @@ fn levelsPrefixed(l: Level, rest: Lvls) -> Lvls
     ? "l in front of the rest."
     Lvls(ls = List.prepend(l, rest.ls), at = rest.at)
 
-fn letOf(s: Store, b: Bytes, xs: Vector<Expr>, k: Int, bd: Bounds, n: LAt) -> Step
-    ? "13: a let, its name, type, value and body."
+fn letOf(nd: Bool, s: Store, b: Bytes, xs: Vector<Expr>, k: Int, bd: Bounds, n: LAt) -> Step
+    ? "13 or 21: a let, its name, type, value and body."
     ty = vAt(b, n.at)
     v = vAt(b, ty.at)
     body = vAt(b, v.at)
     match body.at.value < 0
         true -> cut([n, ty, v, body])
-        false -> letBuilt(nameAt(s, bd, n.value), n.value, ref(s, xs, k, bd, ty.value), ty.value, ref(s, xs, k, bd, v.value), v.value, ref(s, xs, k, bd, body.value), body.value, body.at)
+        false -> letBuilt(nd, nameAt(s, bd, n.value), n.value, ref(s, xs, k, bd, ty.value), ty.value, ref(s, xs, k, bd, v.value), v.value, ref(s, xs, k, bd, body.value), body.value, body.at)
 
-fn letBuilt(n: Option<Name>, ni: Int, ty: Option<Expr>, ti: Int, v: Option<Expr>, vi: Int, body: Option<Expr>, bo: Int, at: LPos) -> Step
+fn letBuilt(nd: Bool, n: Option<Name>, ni: Int, ty: Option<Expr>, ti: Int, v: Option<Expr>, vi: Int, body: Option<Expr>, bo: Int, at: LPos) -> Step
     ? "The let, when all its parts are there."
     match n
         Option.None -> Step.Bad("unknown name reference {ni}")
@@ -527,7 +535,7 @@ fn letBuilt(n: Option<Name>, ni: Int, ty: Option<Expr>, ti: Int, v: Option<Expr>
                 Option.None -> Step.Bad("unknown expression reference {vi}")
                 Option.Some(x) -> match body
                     Option.None -> Step.Bad("unknown expression reference {bo}")
-                    Option.Some(y) -> Step.Got(Core.Exprs.letE(nm, t, x, y), at)
+                    Option.Some(y) -> Step.Got(Core.Exprs.letWith(nm, t, x, y, nd), at)
 
 fn natOf(b: Bytes, n: LAt) -> Step
     ? "14: a Nat by its minimal little-endian bytes, as Export.Susz reads one in MAIN."
@@ -550,6 +558,17 @@ verify natOf
     natOf(Bytes.fromList([14, 2, 0, 1]), LAt(value = 2, at = LPos(value = 2))) => Step.Got(Core.Exprs.natLit(256), LPos(value = 4))
     natOf(Bytes.fromList([14, 1, 0]), LAt(value = 1, at = LPos(value = 2))) => Step.Bad("a Nat literal ends in a zero byte")
     natOf(Bytes.fromList([14, 0]), LAt(value = 0, at = LPos(value = 2))) => Step.Got(Core.Exprs.natLit(0), LPos(value = 2))
+
+fn bytesOf(b: Bytes, n: LAt) -> Step
+    ? "20, a length and raw octets, including any trailing zero."
+    match n.at.value < 0
+        true -> cut([n])
+        false -> match n.at.value + n.value <= Bytes.len(b)
+            false -> short()
+            true -> Step.Got(Core.Exprs.bytesLit(Bytes.take(Bytes.drop(b, n.at.value), n.value)), lorNone(lposOf(n.at.value + n.value)))
+
+verify bytesOf
+    bytesOf(Bytes.fromList([20, 2, 255, 0]), LAt(value = 2, at = LPos(value = 2))) => Step.Got(Core.Exprs.bytesLit(Bytes.fromList([255, 0])), LPos(value = 4))
 
 fn strOf(b: Bytes, n: LAt) -> Step
     ? "15: a string, well-formed UTF-8."
@@ -638,8 +657,8 @@ verify sortOf
 
 verify constOf
     constOf(emptyStore(), Bytes.fromList([0, 0]), bounds1(1), LAt(value = 0, at = LPos(value = 1))) => Step.Bad("unknown name reference 0")
-    constOf(Store(names = Vector.fromList([Core.Names.str(Core.Names.anon(), "C")]), levels = Vector.fromList([]), exprs = Vector.fromList([]), decls = Vector.fromList([4])), Bytes.fromList([0, 0]), Bounds.update(bounds1(1), decl = 4, names = 1), LAt(value = 0, at = LPos(value = 1))) => Step.Bad("C is not declared before the theorem")
-    constOf(Store(names = Vector.fromList([Core.Names.str(Core.Names.anon(), "C")]), levels = Vector.fromList([]), exprs = Vector.fromList([]), decls = Vector.fromList([3])), Bytes.fromList([0, 0]), Bounds.update(bounds1(1), decl = 4, names = 1), LAt(value = 0, at = LPos(value = 1))) => Step.Got(Core.Exprs.cnst(Core.Names.str(Core.Names.anon(), "C"), []), LPos(value = 2))
+    constOf(Store(allowBytes = false, allowNondep = false, names = Vector.fromList([Core.Names.str(Core.Names.anon(), "C")]), levels = Vector.fromList([]), exprs = Vector.fromList([]), decls = Vector.fromList([4])), Bytes.fromList([0, 0]), Bounds.update(bounds1(1), decl = 4, names = 1), LAt(value = 0, at = LPos(value = 1))) => Step.Bad("C is not declared before the theorem")
+    constOf(Store(allowBytes = false, allowNondep = false, names = Vector.fromList([Core.Names.str(Core.Names.anon(), "C")]), levels = Vector.fromList([]), exprs = Vector.fromList([]), decls = Vector.fromList([3])), Bytes.fromList([0, 0]), Bounds.update(bounds1(1), decl = 4, names = 1), LAt(value = 0, at = LPos(value = 1))) => Step.Got(Core.Exprs.cnst(Core.Names.str(Core.Names.anon(), "C"), []), LPos(value = 2))
 
 verify constBuilt
     constBuilt(Core.Names.anon(), Lvls(ls = [], at = LPos(value = 2))) => Step.Got(Core.Exprs.cnst(Core.Names.anon(), []), LPos(value = 2))
@@ -651,11 +670,11 @@ verify levelThen
     levelThen(emptyStore(), bounds1(1), Bytes.fromList([]), LAt(value = 0, at = LPos(value = -1)), 1).at.value => -1
 
 verify letOf
-    letOf(emptyStore(), Bytes.fromList([0, 1, 1, 1]), Vector.fromList([]), 0, bounds1(1), LAt(value = 0, at = LPos(value = 1))) => Step.Bad("unknown name reference 0")
+    letOf(false, emptyStore(), Bytes.fromList([0, 1, 1, 1]), Vector.fromList([]), 0, bounds1(1), LAt(value = 0, at = LPos(value = 1))) => Step.Bad("unknown name reference 0")
 
 verify letBuilt
-    letBuilt(Option.None, 3, Option.None, 1, Option.None, 1, Option.None, 1, LPos(value = 0)) => Step.Bad("unknown name reference 3")
+    letBuilt(false, Option.None, 3, Option.None, 1, Option.None, 1, Option.None, 1, LPos(value = 0)) => Step.Bad("unknown name reference 3")
 
 verify projOf
     projOf(emptyStore(), Bytes.fromList([0, 0, 1]), Vector.fromList([]), 0, bounds1(1), LAt(value = 0, at = LPos(value = 1))) => Step.Bad("unknown name reference 0")
-    projOf(Store(names = Vector.fromList([Core.Names.str(Core.Names.anon(), "S")]), levels = Vector.fromList([]), exprs = Vector.fromList([]), decls = Vector.fromList([never()])), Bytes.fromList([0, 0, 1]), Vector.fromList([]), 0, Bounds.update(bounds1(1), names = 1), LAt(value = 0, at = LPos(value = 1))) => Step.Bad("S is not declared before the theorem")
+    projOf(Store(allowBytes = false, allowNondep = false, names = Vector.fromList([Core.Names.str(Core.Names.anon(), "S")]), levels = Vector.fromList([]), exprs = Vector.fromList([]), decls = Vector.fromList([never()])), Bytes.fromList([0, 0, 1]), Vector.fromList([]), 0, Bounds.update(bounds1(1), names = 1), LAt(value = 0, at = LPos(value = 1))) => Step.Bad("S is not declared before the theorem")

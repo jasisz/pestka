@@ -14,7 +14,7 @@
 # calls for, the same on one worker and on four. Last, the reference crate's
 # test vectors for inductive blocks with flags and without isReflexive
 # (kinds 7 and 8, FLAGS and NOREFL), copied into tests/susz-vectors from
-# github.com/jasisz/susz (tests/vectors, Susz 0.5.0): each with the outcome
+# github.com/jasisz/susz (tests/vectors, Susz 0.5.0 and the byte array and nondep vectors from 0.8.0): each with the outcome
 # its .expect file gives, a rejection at its place, offset and record (the
 # entry's number for the directory), on one worker and on four.
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -157,6 +157,10 @@ fi
 damaged "$small" lastblock "PROOFS @ [0-9]+: record 1: unknown record tag 99$" || fail=1
 damaged "$small" tag17 "PROOFS @ [0-9]+: record 1: unknown record tag 17$" || fail=1
 damaged "$small" tag19 "PROOFS @ [0-9]+: record 1: unknown record tag 19$" || fail=1
+damaged "$small" tag20 "PROOFS @ [0-9]+: record 1: tag 20 without BYTEARRAY$" || fail=1
+damaged "$small" tag21 "PROOFS @ [0-9]+: record 1: tag 21 without NONDEP$" || fail=1
+damaged "$small" byteslength "directory @ [0-9]+: entry [0-9]+: BYTEARRAY holds 1 bytes" || fail=1
+damaged "$small" nondeplength "directory @ [0-9]+: entry [0-9]+: NONDEP holds 1 bytes" || fail=1
 damaged "$small" count "PROOFS @ [0-9]+: record [0-9]+: the block ends inside it$" || fail=1
 damaged "$small" fewer "PROOFS @ [0-9]+: record [0-9]+: 1 bytes after the last record$|bytes after the last record$" || fail=1
 damaged "$small" hugecount "MAIN @ [0-9]+: record [0-9]+: a proof block of [0-9]+ bytes cannot hold [0-9]+ expressions$" || fail=1

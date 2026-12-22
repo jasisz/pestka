@@ -4,6 +4,13 @@ Pestka reads [Susz 1](https://github.com/jasisz/susz). The format, its rules
 and the reference `susz` tool live in that repository. This page only covers
 what is specific to Pestka.
 
+The reader and packer support the BYTEARRAY and NONDEP sections of
+Susz 0.8.0. They cover MAIN and each deferred proof. Tag 20 carries raw
+bytes, written as pairs of lowercase hexadecimal digits in ndjson. Tag 21
+keeps a true `letE.nondep` flag. Tag 13 keeps a false one. Both lets reduce
+in the same way. An unknown required section still gives a decline.
+Use `susz` 0.8.0 or later to carry Kompot files with INDUCTIVE_NAMES.
+
 ## Commands
 
 ```sh

@@ -113,7 +113,7 @@ Lean and `lean4export` are needed to make the file, but not to check it.
 
 After a small change to a project, most declarations of the new export are
 the same as before. Kompot lets Pestka skip those: a first check writes
-what each declaration read, `susz kompot carry` (susz 0.6 or later) works
+what each declaration read, `susz kompot carry` (susz 0.8 or later) works
 out which declarations of the new export are unchanged, and the next check
 checks only the rest and a random sample of what carried.
 

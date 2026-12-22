@@ -7,5 +7,5 @@ description = "Pestka's host binding for the Kompot capability: Kompot files wri
 
 [dependencies]
 aver-rt = "=0.4.23"
-# Kompot (susz::kompot, susz::allow) is in susz from 0.6.0
-susz = { version = "0.6.0", features = ["mmap"] }
+# Kompot with INDUCTIVE_NAMES and the Susz 1 byte and let markers.
+susz = { version = "=0.8.0", features = ["mmap"] }

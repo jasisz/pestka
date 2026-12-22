@@ -140,7 +140,7 @@ fn uniformChildren(e: Expr, offset: Int, rest: List<Tuple<Expr, Int>>) -> List<T
         Expr.App(_, f, a) -> List.prepend((f, offset), List.prepend((a, offset), rest))
         Expr.Lam(_, t, b) -> List.prepend((t, offset), List.prepend((b, offset + 1), rest))
         Expr.Pi(_, t, b) -> List.prepend((t, offset), List.prepend((b, offset + 1), rest))
-        Expr.Let(_, t, v, b) -> List.prepend((t, offset), List.prepend((v, offset), List.prepend((b, offset + 1), rest)))
+        Expr.Let(_, _, t, v, b) -> List.prepend((t, offset), List.prepend((v, offset), List.prepend((b, offset + 1), rest)))
         Expr.Proj(_, _, _, x) -> List.prepend((x, offset), rest)
         _ -> rest
 

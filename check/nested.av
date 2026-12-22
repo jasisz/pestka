@@ -106,7 +106,7 @@ fn occursIn(env: Env, names: List<Name>, e: Expr) -> Bool
             Expr.App(_, f, a) -> Bool.or(occursIn(env, names, f), occursIn(env, names, a))
             Expr.Lam(_, t, b) -> Bool.or(occursIn(env, names, t), occursIn(env, names, b))
             Expr.Pi(_, t, b) -> Bool.or(occursIn(env, names, t), occursIn(env, names, b))
-            Expr.Let(_, t, v, b) -> Bool.or(occursIn(env, names, t), Bool.or(occursIn(env, names, v), occursIn(env, names, b)))
+            Expr.Let(_, _, t, v, b) -> Bool.or(occursIn(env, names, t), Bool.or(occursIn(env, names, v), occursIn(env, names, b)))
             Expr.Proj(_, _, _, x) -> occursIn(env, names, x)
             _ -> false
 
@@ -262,7 +262,7 @@ fn replaceKids(ns: NS, as: List<Expr>, e: Expr) -> Result<NE, Fail>
         Expr.App(_, f, a) -> kids2(ns, as, f, a, 0, Core.Names.anon(), Binder.Default)
         Expr.Lam(_, t, b) -> kids2(ns, as, t, b, 1, Core.Names.anon(), Binder.Default)
         Expr.Pi(_, t, b) -> kids2(ns, as, t, b, 2, Core.Names.anon(), Binder.Default)
-        Expr.Let(_, t, v, b) -> kidsLet(ns, as, Core.Names.anon(), t, v, b)
+        Expr.Let(_, nd, t, v, b) -> kidsLet(nd, ns, as, Core.Names.anon(), t, v, b)
         Expr.Proj(_, s, i, x) -> kidsProj(replaceAll(ns, as, x)?, s, i)
         _ -> Result.Ok(NE(ns = ns, e = e))
 
@@ -281,15 +281,15 @@ fn kids2(ns: NS, as: List<Expr>, x: Expr, y: Expr, kind: Int, n: Name, bi: Binde
 verify kids2
     kids2(NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), [], Core.Exprs.fvar(0), Core.Exprs.fvar(1), 0, Core.Names.anon(), Binder.Default) == Result.Err(Fail.Reject("x")) => false
 
-fn kidsLet(ns: NS, as: List<Expr>, n: Name, t: Expr, v: Expr, b: Expr) -> Result<NE, Fail>
+fn kidsLet(nd: Bool, ns: NS, as: List<Expr>, n: Name, t: Expr, v: Expr, b: Expr) -> Result<NE, Fail>
     ? "The three children of a let."
     rt = replaceAll(ns, as, t)?
     rv = replaceAll(rt.ns, as, v)?
     rb = replaceAll(rv.ns, as, b)?
-    Result.Ok(NE(ns = rb.ns, e = Core.Exprs.letE(n, rt.e, rv.e, rb.e)))
+    Result.Ok(NE(ns = rb.ns, e = Core.Exprs.letWith(n, rt.e, rv.e, rb.e, nd)))
 
 verify kidsLet
-    kidsLet(NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), [], Core.Names.anon(), Core.Exprs.fvar(0), Core.Exprs.fvar(0), Core.Exprs.fvar(0)) == Result.Err(Fail.Reject("x")) => false
+    kidsLet(false, NS(st = Check.State.fresh(Check.State.envEmpty(), [], Safety.Safe), env = Check.State.envEmpty(), params = [], nparams = 0, lvls = [], aux = [], types = [], next = 1), [], Core.Names.anon(), Core.Exprs.fvar(0), Core.Exprs.fvar(0), Core.Exprs.fvar(0)) == Result.Err(Fail.Reject("x")) => false
 
 fn kidsProj(r: NE, s: Name, i: Int) -> Result<NE, Fail>
     ? "The projected structure."
@@ -750,7 +750,7 @@ fn restoreKids(auxEnv: Map<Name, Const>, ns: NS, recMap: List<Tuple<Name, Name>>
         Expr.App(_, f, a) -> Result.Ok(Core.Exprs.app(restoreBody(auxEnv, ns, recMap, as, f)?, restoreBody(auxEnv, ns, recMap, as, a)?))
         Expr.Lam(_, d, b) -> Result.Ok(Core.Exprs.lam(Core.Names.anon(), restoreBody(auxEnv, ns, recMap, as, d)?, restoreBody(auxEnv, ns, recMap, as, b)?, Binder.Default))
         Expr.Pi(_, d, b) -> Result.Ok(Core.Exprs.pi(Core.Names.anon(), restoreBody(auxEnv, ns, recMap, as, d)?, restoreBody(auxEnv, ns, recMap, as, b)?, Binder.Default))
-        Expr.Let(_, d, v, b) -> Result.Ok(Core.Exprs.letE(Core.Names.anon(), restoreBody(auxEnv, ns, recMap, as, d)?, restoreBody(auxEnv, ns, recMap, as, v)?, restoreBody(auxEnv, ns, recMap, as, b)?))
+        Expr.Let(_, nd, d, v, b) -> Result.Ok(Core.Exprs.letWith(Core.Names.anon(), restoreBody(auxEnv, ns, recMap, as, d)?, restoreBody(auxEnv, ns, recMap, as, v)?, restoreBody(auxEnv, ns, recMap, as, b)?, nd))
         Expr.Proj(_, s, i, x) -> Result.Ok(Core.Exprs.proj(s, i, restoreBody(auxEnv, ns, recMap, as, x)?))
         _ -> Result.Ok(t)
 

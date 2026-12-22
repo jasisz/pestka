@@ -779,41 +779,41 @@ verify letBody
     letBody(Bytes.fromList([]), none(), none()) => Option.None
 
 fn letName(b: Bytes, i: Num, bd: Num, n: Num) -> Option<LineAt>
-    ? "The let's nondep flag, which is not kept, and the type's key after it; the flag's first letter picks the text to look for."
+    ? "The let's nondep flag and the type's key after it; the flag's first letter picks the text to look for."
     match Bytes.get(b, n.end.value + 10)
-        Option.Some(102) -> letType(b, i, bd, n, litFalse(b, n.end), fwd(n.end, 23))
-        Option.Some(116) -> letType(b, i, bd, n, litTrue(b, n.end), fwd(n.end, 22))
+        Option.Some(102) -> letType(false, b, i, bd, n, litFalse(b, n.end), fwd(n.end, 23))
+        Option.Some(116) -> letType(true, b, i, bd, n, litTrue(b, n.end), fwd(n.end, 22))
         _ -> Option.None
 
 verify letName
     letName(Bytes.fromList([]), none(), none(), none()) => Option.None
 
-fn letType(b: Bytes, i: Num, bd: Num, n: Num, found: Bool, p: Off) -> Option<LineAt>
+fn letType(nd: Bool, b: Bytes, i: Num, bd: Num, n: Num, found: Bool, p: Off) -> Option<LineAt>
     ? "The let's type and value at p, when the flag and the type's key were found."
     match found
         false -> Option.None
-        true -> letValue(b, i, bd, n, canon(b, p))
+        true -> letValue(nd, b, i, bd, n, canon(b, p))
 
 verify letType
-    letType(Bytes.fromList([]), none(), none(), none(), false, offAt(0)) => Option.None
+    letType(false, Bytes.fromList([]), none(), none(), none(), false, offAt(0)) => Option.None
 
-fn letValue(b: Bytes, i: Num, bd: Num, n: Num, t: Num) -> Option<LineAt>
+fn letValue(nd: Bool, b: Bytes, i: Num, bd: Num, n: Num, t: Num) -> Option<LineAt>
     ? "The let's value after its type."
     match litValue(b, t.end)
-        true -> letEnd(b, i, bd, n, t, canon(b, fwd(t.end, 9)))
+        true -> letEnd(nd, b, i, bd, n, t, canon(b, fwd(t.end, 9)))
         false -> Option.None
 
 verify letValue
-    letValue(Bytes.fromList([]), none(), none(), none(), none()) => Option.None
+    letValue(false, Bytes.fromList([]), none(), none(), none(), none()) => Option.None
 
-fn letEnd(b: Bytes, i: Num, bd: Num, n: Num, t: Num, v: Num) -> Option<LineAt>
+fn letEnd(nd: Bool, b: Bytes, i: Num, bd: Num, n: Num, t: Num, v: Num) -> Option<LineAt>
     ? "The two closing braces and the newline."
     match Bool.and(byteIs(b, v.end.value, 125), closedNl(b, fwd(v.end, 1)))
-        true -> Option.Some(lineOf(Line.LetE(i.value.value, n.value.value, t.value.value, v.value.value, bd.value.value), fwd(v.end, 3)))
+        true -> Option.Some(lineOf(Line.LetE(i.value.value, n.value.value, t.value.value, v.value.value, bd.value.value, nd), fwd(v.end, 3)))
         false -> Option.None
 
 verify letEnd
-    letEnd(Bytes.fromList([]), none(), none(), none(), none(), none()) => Option.None
+    letEnd(false, Bytes.fromList([]), none(), none(), none(), none(), none()) => Option.None
 
 fn litThm(b: Bytes, p: Off) -> Bool
     ? "Whether the 15 bytes of {{\"thm\":{{\"all\":[ stand at p, compared by litRun (LiteralWords)."

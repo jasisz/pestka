@@ -47,6 +47,8 @@ record Tables
     flagsRequired: Bool
     flagged: Bool
     plain: Bool
+    allowBytes: Bool
+    allowNondep: Bool
     noreflRequired: Bool
     refl: Bool
     norefl: Bool
@@ -69,7 +71,7 @@ verify finish
 
 fn empty() -> Tables
     ? "Name 0 is the anonymous name and level 0 is zero; neither has a line."
-    Tables(names = {0 => Core.Names.anon()}, levels = {0 => Level.Zero}, exprs = {}, cur = freshChunk(), chunks = Vector.fromList([]), dense = 0, nextName = 1, nextLevel = 1, nextExpr = 0, decls = [], constants = 0, known = {}, pending = [], allPlaced = true, declCount = 0, outNames = [], outLevels = [], outExprs = [], nOutNames = 0, nOutLevels = 0, nOutExprs = 0, lastName = -1, lastLevel = -1, lastExpr = -1, proofBase = 0, proofLength = 0, proofAt = 0, flagsRequired = false, flagged = false, plain = false, noreflRequired = false, refl = false, norefl = false)
+    Tables(names = {0 => Core.Names.anon()}, levels = {0 => Level.Zero}, exprs = {}, cur = freshChunk(), chunks = Vector.fromList([]), dense = 0, nextName = 1, nextLevel = 1, nextExpr = 0, decls = [], constants = 0, known = {}, pending = [], allPlaced = true, declCount = 0, outNames = [], outLevels = [], outExprs = [], nOutNames = 0, nOutLevels = 0, nOutExprs = 0, lastName = -1, lastLevel = -1, lastExpr = -1, proofBase = 0, proofLength = 0, proofAt = 0, flagsRequired = false, flagged = false, plain = false, allowBytes = false, allowNondep = false, noreflRequired = false, refl = false, norefl = false)
 
 verify empty
     empty().nextName => 1

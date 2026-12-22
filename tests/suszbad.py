@@ -19,6 +19,10 @@ Modes:
   lastblock  the same in the last block only
   tag17      the first record of the first block gets tag 17 (mdata, retired)
   tag19      the first record of the first block gets tag 19 (frontier)
+  tag20      tag 20 in a proof without BYTEARRAY
+  tag21      tag 21 in a proof without NONDEP
+  byteslength   a nonempty BYTEARRAY marker
+  nondeplength  a nonempty NONDEP marker
   count      the first block's count (in its theorem's record) one higher:
              the block ends inside a record
   fewer      the first block's count one lower: bytes after its last record
@@ -93,7 +97,7 @@ def skip_bytes(b, p):
 
 
 def skip_expr(b, p):
-    """Past the expression record at p (tags 7 to 16)."""
+    """Past the expression record at p (tags 7 to 16, 20 and 21)."""
     t = b[p]
     q = p + 1
     if t in (7, 8):
@@ -104,9 +108,9 @@ def skip_expr(b, p):
         return skip_n(b, q, 2)
     if t in (11, 12):
         return skip_n(b, q + 1, 3)
-    if t == 13:
+    if t in (13, 21):
         return skip_n(b, q, 4)
-    if t in (14, 15):
+    if t in (14, 15, 20):
         return skip_bytes(b, q)
     if t == 16:
         return skip_n(b, q, 3)
@@ -150,7 +154,7 @@ class File:
             elif t in (3, 4, 5, 6):
                 p = skip_n(m, p + 1, 2 if t in (4, 5) else 1)
                 nxt[1] += 1
-            elif 7 <= t <= 16:
+            elif 7 <= t <= 16 or t in (20, 21):
                 p = skip_expr(m, p)
                 nxt[2] += 1
             elif t == 19:
@@ -282,6 +286,8 @@ def main():
         f.counts[2] += 1
     elif mode == "must":
         f.sections.append([0x6000, 1, bytearray(b"x")])
+    elif mode in ("byteslength", "nondeplength"):
+        f.sections.append([8 if mode == "byteslength" else 9, 1, bytearray(b"x")])
     elif mode == "pad":
         f.sections.append([4, 0, bytearray(b"\0\0\1")])
     elif mode == "extra":
@@ -332,11 +338,11 @@ def main():
             sys.exit(3)
     elif not f.blocks:
         sys.exit(3)
-    elif mode in ("tag", "twotags", "lastblock", "tag17", "tag19"):
+    elif mode in ("tag", "twotags", "lastblock", "tag17", "tag19", "tag20", "tag21"):
         js = {"twotags": [0, len(f.blocks) - 1], "lastblock": [len(f.blocks) - 1]}.get(mode, [0])
         if mode == "twotags" and len(f.blocks) < 2:
             sys.exit(3)
-        t = {"tag17": 17, "tag19": 19}.get(mode, 99)
+        t = {"tag17": 17, "tag19": 19, "tag20": 20, "tag21": 21}.get(mode, 99)
         for j in js:
             b = f.block(j)
             b[0] = t

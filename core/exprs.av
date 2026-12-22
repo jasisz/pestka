@@ -7,9 +7,9 @@ module Exprs
         "a tree, capped, so that traversals know when memoizing pays), packed"
         "into one word below 2^62 so that every node stays small, computed once"
         "by the constructors here and never by callers."
-    exposes [Expr, Binder, Meta, bvar, fvar, sort, cnst, app, lam, pi, letE, natLit, strLit, proj, metaOf, wordOf, hashIn, sizeIn, flagsOf, hashOf, pairHash, appHash, appHash3, key, keyAt, hashKey, keyValue, looseRange, within, withinDepth, depthOf, depthZero, deeper, depthValue, indexValue, indexBelow, indexWithin, indexPast, indexBack, bvarAt, bvarUp, bvarDown, bvarAbstracted, keyAtDepth, isClosed, isSmall, hasFVar, hasParam, treeSize, varsOf, varsOfId]
+    exposes [Expr, Binder, Meta, bvar, fvar, sort, cnst, app, lam, pi, letE, letWith, natLit, strLit, bytesLit, proj, metaOf, wordOf, hashIn, sizeIn, flagsOf, hashOf, pairHash, appHash, appHash3, key, keyAt, hashKey, keyValue, looseRange, within, withinDepth, depthOf, depthZero, deeper, depthValue, indexValue, indexBelow, indexWithin, indexPast, indexBack, bvarAt, bvarUp, bvarDown, bvarAbstracted, keyAtDepth, isClosed, isSmall, hasFVar, hasParam, treeSize, varsOf, varsOfId]
     exposes opaque [Word, Tag, Index, Key, Depth]
-    depends [Core.Hash, Core.Names, Core.Levels]
+    depends [Bytes, Core.Hash, Core.Names, Core.Levels]
     effects []
 
 decision MetaInVariants
@@ -316,9 +316,10 @@ type Expr
     App(Word, Expr, Expr)
     Lam(Word, Expr, Expr)
     Pi(Word, Expr, Expr)
-    Let(Word, Expr, Expr, Expr)
+    Let(Word, Bool, Expr, Expr, Expr)
     NatLit(Word, Int)
     StrLit(String)
+    BytesLit(Word, Bytes)
     Proj(Word, Name, Int, Expr)
 
 fn fromInt(n: Int) -> Result<Word, String>
@@ -640,6 +641,20 @@ verify pi
     pi(Core.Names.str(Core.Names.anon(), "x"), sort(Level.Zero), bvar(0), Binder.InstImplicit) == pi(Core.Names.anon(), sort(Level.Zero), bvar(0), Binder.Default) => true
 
 fn letE(n: Name, t: Expr, v: Expr, b: Expr) -> Expr
+    ? "A local definition made by the checker."
+    letWith(n, t, v, b, false)
+
+decision LetsKeepNondep
+    date = "2026-12-22"
+    reason =
+        "A nested occurrence can distinguish a let from a have. Keep the"
+        "flag in the node and copy it when rebuilding a term. The hash"
+        "and the checks that open or reduce the let ignore this flag."
+    chosen = "LetsKeepNondep"
+    rejected = ["FlagOnlyInTheReader"]
+    impacts = [letWith, Expr]
+
+fn letWith(n: Name, t: Expr, v: Expr, b: Expr, nondep: Bool) -> Expr
     ? "Local definition; b refers to it as index 0. The name is not kept (BindersUnnamed). Its word is made on the machine word: the hashes mixed after the tag 7 (mix2, then mix), sizes added and capped, bits or-ed, the larger range with the body's seen from outside its binder."
     wt = wordOf(t).value
     wv = wordOf(v).value
@@ -650,7 +665,10 @@ fn letE(n: Name, t: Expr, v: Expr, b: Expr) -> Expr
     x2 = h1 * 1000003 + Int.div(wb, 2147483648) * 1000033
     r2 = Bits.and(x2, 2147483647) + Bits.shiftRight(x2, 31)
     h2 = Bits.and(r2 + Bits.shiftRight(r2 + 1, 31), 2147483647)
-    Expr.Let(wordFrom(fromInt((h2 * 64 + Int.min(Bits.and(Int.div(wt, 33554432), 63) + Bits.and(Int.div(wv, 33554432), 63) + Bits.and(Int.div(wb, 33554432), 63) + 1, 63)) * 33554432 + Bits.and(Bits.or(Bits.or(wt, wv), wb), 33538048) + Int.max(Int.max(Bits.and(wt, 16383), Bits.and(wv, 16383)), Int.max(Bits.and(wb, 16383) - 1, 0) + Int.div(Bits.and(wb, 16383), 16383)))), t, v, b)
+    Expr.Let(wordFrom(fromInt((h2 * 64 + Int.min(Bits.and(Int.div(wt, 33554432), 63) + Bits.and(Int.div(wv, 33554432), 63) + Bits.and(Int.div(wb, 33554432), 63) + 1, 63)) * 33554432 + Bits.and(Bits.or(Bits.or(wt, wv), wb), 33538048) + Int.max(Int.max(Bits.and(wt, 16383), Bits.and(wv, 16383)), Int.max(Bits.and(wb, 16383) - 1, 0) + Int.div(Bits.and(wb, 16383), 16383)))), nondep, t, v, b)
+
+verify letWith
+    letWith(Core.Names.anon(), bvar(1), bvar(1), bvar(0), true) == letE(Core.Names.anon(), bvar(1), bvar(1), bvar(0)) => false
 
 verify letE law packsLetMeta
     given i: Int = 0..6
@@ -743,6 +761,23 @@ verify scrambled
     scrambled(5, 0) == scrambled(0, 5) => false
     scrambled(2147483647, 2147483647) < 2147483648 => true
 
+fn bytesLit(b: Bytes) -> Expr
+    ? "A byte array literal. Hash its octets once and keep them intact, including zeros."
+    Expr.BytesLit(leafWord(bytesHash(b, 0, 11), 0, 0, 0), b)
+
+verify bytesLit
+    hashOf(bytesLit(Bytes.fromList([0, 255]))) == hashOf(bytesLit(Bytes.fromList([0]))) => false
+    bytesLit(Bytes.fromList([])) == strLit("") => false
+
+fn bytesHash(b: Bytes, i: Int, h: Int) -> Int
+    ? "Fold the remaining bytes into the structural hash."
+    match Bytes.get(b, i)
+        Option.None -> h
+        Option.Some(x) -> bytesHash(b, i + 1, Core.Hash.mix(h, x))
+
+verify bytesHash
+    bytesHash(Bytes.fromList([255]), 0, 11) => Core.Hash.mix(11, 255)
+
 fn strLit(s: String) -> Expr
     ? "String literal."
     Expr.StrLit(s)
@@ -768,8 +803,9 @@ fn metaOf(e: Expr) -> Meta
         Expr.App(m, _, _) -> metaIn(m)
         Expr.Lam(m, _, _) -> metaIn(m)
         Expr.Pi(m, _, _) -> metaIn(m)
-        Expr.Let(m, _, _, _) -> metaIn(m)
+        Expr.Let(m, _, _, _, _) -> metaIn(m)
         Expr.NatLit(m, _) -> metaIn(m)
+        Expr.BytesLit(m, _) -> metaIn(m)
         Expr.StrLit(s) -> Meta(hash = Core.Hash.mix(9, Core.Hash.ofText(s)), range = 0, vars = 0, params = false, size = 1)
         Expr.Proj(m, _, _, _) -> metaIn(m)
 
@@ -822,8 +858,9 @@ fn leafWordOf(e: Expr) -> Word
         Expr.App(m, _, _) -> m
         Expr.Lam(m, _, _) -> m
         Expr.Pi(m, _, _) -> m
-        Expr.Let(m, _, _, _) -> m
+        Expr.Let(m, _, _, _, _) -> m
         Expr.NatLit(m, _) -> m
+        Expr.BytesLit(m, _) -> m
         Expr.StrLit(s) -> leafWord(Core.Hash.mix(9, Core.Hash.ofText(s)), 0, 0, 0)
         Expr.Proj(m, _, _, _) -> m
 
@@ -997,9 +1034,10 @@ fn packedOf(e: Expr) -> Option<Word>
         Expr.App(m, _, _) -> Option.Some(m)
         Expr.Lam(m, _, _) -> Option.Some(m)
         Expr.Pi(m, _, _) -> Option.Some(m)
-        Expr.Let(m, _, _, _) -> Option.Some(m)
+        Expr.Let(m, _, _, _, _) -> Option.Some(m)
         Expr.Proj(m, _, _, _) -> Option.Some(m)
         Expr.NatLit(m, _) -> Option.Some(m)
+        Expr.BytesLit(m, _) -> Option.Some(m)
         _ -> Option.None
 
 verify packedOf

@@ -99,7 +99,7 @@ type Line
     BVar(Int, Int)
     Sort(Int, Int)
     Const(Int, Int, List<Int>)
-    LetE(Int, Int, Int, Int, Int)
+    LetE(Int, Int, Int, Int, Int, Bool)
     Thm(DeclIds)
     Defn(DeclIds, Hints, Safety)
     Obj(List<Tuple<String, J>>)
@@ -145,7 +145,7 @@ fn applyLine(t: Tables, l: Line) -> Result<Tables, String>
         Line.BVar(ie, k) -> Export.Tables.addExpr(t, ie, Core.Exprs.bvar(k))
         Line.Sort(ie, lv) -> Export.Items.sortAt(t, ie, lv)
         Line.Const(ie, n, us) -> Export.Items.constAt(t, ie, n, us)
-        Line.LetE(ie, n, ty, v, b) -> Export.Items.letAt(t, ie, n, ty, v, b)
+        Line.LetE(ie, n, ty, v, b, nd) -> Export.Items.letAt(t, ie, n, ty, v, b, nd)
         Line.Thm(d) -> Export.Declarations.thmAt(t, d.name, d.params, d.ty, d.value, d.all)
         Line.Defn(d, h, sa) -> Export.Declarations.defAt(t, d.name, d.params, d.ty, d.value, d.all, h, sa)
         Line.Obj(fs) -> dispatch(t, fs)
@@ -827,8 +827,8 @@ verify quickLine
     quickLine("{{\"const\":{{\"name\":5,\"us\":[1,]}},\"ie\":8}}") => Option.None
     quickLine("{{\"in\":1,\"str\":{{\"pre\":0,\"str\":\"Add\"}}}} ") => Option.None
     quickLine("{{\"ie\":0,\"natVal\":\"5\"}}") => Option.None
-    quickLine("{{\"ie\":9,\"letE\":{{\"body\":8,\"name\":1,\"nondep\":false,\"type\":6,\"value\":7}}}}") => Option.Some(Line.LetE(9, 1, 6, 7, 8))
-    quickLine("{{\"ie\":9,\"letE\":{{\"body\":8,\"name\":1,\"nondep\":true,\"type\":6,\"value\":7}}}}") => Option.Some(Line.LetE(9, 1, 6, 7, 8))
+    quickLine("{{\"ie\":9,\"letE\":{{\"body\":8,\"name\":1,\"nondep\":false,\"type\":6,\"value\":7}}}}") => Option.Some(Line.LetE(9, 1, 6, 7, 8, false))
+    quickLine("{{\"ie\":9,\"letE\":{{\"body\":8,\"name\":1,\"nondep\":true,\"type\":6,\"value\":7}}}}") => Option.Some(Line.LetE(9, 1, 6, 7, 8, true))
     quickLine("{{\"ie\":9,\"letE\":{{\"body\":8,\"name\":1,\"nondep\":0,\"type\":6,\"value\":7}}}}") => Option.None
     quickLine("{{\"thm\":{{\"all\":[5],\"levelParams\":[],\"name\":5,\"type\":20,\"value\":21}}}}") => Option.Some(Line.Thm(DeclIds(name = 5, params = [], ty = 20, value = 21, all = [5])))
     quickLine("{{\"thm\":{{\"all\":[5,6],\"levelParams\":[1,2],\"name\":5,\"type\":20,\"value\":21}}}}") => Option.Some(Line.Thm(DeclIds(name = 5, params = [1, 2], ty = 20, value = 21, all = [5, 6])))
@@ -1045,42 +1045,42 @@ verify letName
     letName("x", NumAt(value = 0, end = 0), NumAt(value = 0, end = -1)) => Option.None
 
 fn letNondep(line: String, i: NumAt, b: NumAt, n: NumAt) -> Option<Line>
-    ? "The let's nondep flag, which only matters to elaboration and is not kept, with the type's key after it; the flag's first letter picks the text to look for."
+    ? "The let's nondep flag, with the type's key after it; the flag's first letter picks the text to look for."
     match String.charAt(line, n.end + 10)
-        Option.Some("f") -> letType(line, i, b, n, textAt(line, n.end, ",\"nondep\":false,\"type\":"), n.end + 23)
-        Option.Some("t") -> letType(line, i, b, n, textAt(line, n.end, ",\"nondep\":true,\"type\":"), n.end + 22)
+        Option.Some("f") -> letType(false, line, i, b, n, textAt(line, n.end, ",\"nondep\":false,\"type\":"), n.end + 23)
+        Option.Some("t") -> letType(true, line, i, b, n, textAt(line, n.end, ",\"nondep\":true,\"type\":"), n.end + 22)
         _ -> Option.None
 
 verify letNondep
     letNondep("x", NumAt(value = 0, end = 0), NumAt(value = 0, end = 0), NumAt(value = 0, end = -1)) => Option.None
 
-fn letType(line: String, i: NumAt, b: NumAt, n: NumAt, found: Bool, p: Int) -> Option<Line>
+fn letType(nd: Bool, line: String, i: NumAt, b: NumAt, n: NumAt, found: Bool, p: Int) -> Option<Line>
     ? "The let's type at p, when the flag and the type's key were found."
     match found
         false -> Option.None
-        true -> letValue(line, i, b, n, canonAt(line, p))
+        true -> letValue(nd, line, i, b, n, canonAt(line, p))
 
 verify letType
-    letType("x", NumAt(value = 0, end = 0), NumAt(value = 0, end = 0), NumAt(value = 0, end = 0), false, 0) => Option.None
-    letType("x", NumAt(value = 0, end = 0), NumAt(value = 0, end = 0), NumAt(value = 0, end = 0), true, 1) => Option.None
+    letType(false, "x", NumAt(value = 0, end = 0), NumAt(value = 0, end = 0), NumAt(value = 0, end = 0), false, 0) => Option.None
+    letType(false, "x", NumAt(value = 0, end = 0), NumAt(value = 0, end = 0), NumAt(value = 0, end = 0), true, 1) => Option.None
 
-fn letValue(line: String, i: NumAt, b: NumAt, n: NumAt, ty: NumAt) -> Option<Line>
+fn letValue(nd: Bool, line: String, i: NumAt, b: NumAt, n: NumAt, ty: NumAt) -> Option<Line>
     ? "The let's value after its type."
     match textAt(line, ty.end, ",\"value\":")
         false -> Option.None
-        true -> letEnd(line, i, b, n, ty, canonAt(line, ty.end + 9))
+        true -> letEnd(nd, line, i, b, n, ty, canonAt(line, ty.end + 9))
 
 verify letValue
-    letValue("x", NumAt(value = 0, end = 0), NumAt(value = 0, end = 0), NumAt(value = 0, end = 0), NumAt(value = 0, end = -1)) => Option.None
+    letValue(false, "x", NumAt(value = 0, end = 0), NumAt(value = 0, end = 0), NumAt(value = 0, end = 0), NumAt(value = 0, end = -1)) => Option.None
 
-fn letEnd(line: String, i: NumAt, b: NumAt, n: NumAt, ty: NumAt, v: NumAt) -> Option<Line>
+fn letEnd(nd: Bool, line: String, i: NumAt, b: NumAt, n: NumAt, ty: NumAt, v: NumAt) -> Option<Line>
     ? "The two closing braces, and nothing after them."
     match Bool.and(braceAt(line, v.end), closedAt(line, v.end + 1))
-        true -> Option.Some(Line.LetE(i.value, n.value, ty.value, v.value, b.value))
+        true -> Option.Some(Line.LetE(i.value, n.value, ty.value, v.value, b.value, nd))
         false -> Option.None
 
 verify letEnd
-    letEnd("x7}}}}", NumAt(value = 9, end = 0), NumAt(value = 8, end = 0), NumAt(value = 1, end = 0), NumAt(value = 6, end = 0), NumAt(value = 7, end = 2)) => Option.Some(Line.LetE(9, 1, 6, 7, 8))
+    letEnd(false, "x7}}}}", NumAt(value = 9, end = 0), NumAt(value = 8, end = 0), NumAt(value = 1, end = 0), NumAt(value = 6, end = 0), NumAt(value = 7, end = 2)) => Option.Some(Line.LetE(9, 1, 6, 7, 8, false))
 
 record DeclIds
     name: Int
