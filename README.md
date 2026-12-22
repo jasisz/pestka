@@ -26,7 +26,7 @@ to universe levels, reduction and recursors. Lean itself is not involved in
 the check.
 
 **Upgrading from 0.3.3?** That version accepted a proof of `False`
-([Lean Kernel Arena #542](https://github.com/leanprover/lean-kernel-arena/issues/542)).
+([Lean Kernel Arena #542](https://github.com/leanprover/lean-kernel-arena/pull/542)).
 Pestka 0.4.0 fixes the variable reuse that made this possible. Recheck
 exports you relied on and create fresh Kompot files.
 
