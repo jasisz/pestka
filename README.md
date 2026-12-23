@@ -324,3 +324,7 @@ For a closer look:
 - [Inside the kernel](docs/architecture.md) — algorithms and optimizations.
 - [Benchmarks](docs/benchmarks.md) — native and WebAssembly results, with setup.
 - [Development](docs/development.md) — tests, laws and the source map.
+
+## License
+
+Apache License 2.0, see [LICENSE](LICENSE). `wasm-host/` is copied from Aver, which is MIT.
