@@ -845,7 +845,7 @@ fn declaredOne(known: Map<Int, List<Placed>>, nm: Name, di: Int) -> Result<Map<I
     ? "nm declared by declaration di; declared before, it is refused (DeclaredByStoredHash)."
     h = Core.Names.hashOf(nm)
     match nm == Core.Names.anon()
-        true -> Result.Err("declaration {di}: a declaration is named by the anonymous name")
+        true -> Result.Err("declaration {di}: a declaration of the anonymous name is not supported")
         false -> declaredIn(known, nm, di, h)
 
 verify declaredIn
@@ -861,7 +861,7 @@ fn declaredIn(known: Map<Int, List<Placed>>, nm: Name, di: Int, h: Int) -> Resul
 
 verify declaredOne
     declaredOne(Result.withDefault(declaredOne({}, Core.Names.str(Core.Names.anon(), "a"), 2), {}), Core.Names.str(Core.Names.anon(), "a"), 4) => Result.Err("declaration 4: a is declared twice")
-    declaredOne({}, Core.Names.anon(), 2) => Result.Err("declaration 2: a declaration is named by the anonymous name")
+    declaredOne({}, Core.Names.anon(), 2) => Result.Err("declaration 2: a declaration of the anonymous name is not supported")
     Map.len(Result.withDefault(declaredOne(Result.withDefault(declaredOne({}, Core.Names.str(Core.Names.anon(), "b"), 2), {}), Core.Names.str(Core.Names.anon(), "a"), 4), {})) == 0 => false
 
 fn placedIn(ps: List<Placed>, n: Name) -> Option<Int>

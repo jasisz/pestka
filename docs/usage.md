@@ -40,7 +40,7 @@ Convert the export to [Susz](https://github.com/jasisz/susz) once and check
 the Susz file. That is the fast way:
 
 ```bash
-cargo install susz --version 0.8.0 --locked
+cargo install susz --version 0.8.1 --locked
 susz pack mathlib.ndjson mathlib.susz   # 6.2 GB of ndjson to 653 MB, INDEX included
 .build/target/release/main mathlib.susz [WORKERS]
 ```

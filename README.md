@@ -94,7 +94,7 @@ accepted
 To check your own export, convert it to Susz and check that:
 
 ```sh
-cargo install susz --version 0.8.0 --locked
+cargo install susz --version 0.8.1 --locked
 susz pack MyModule.ndjson MyModule.susz
 .build/target/release/main MyModule.susz
 ```

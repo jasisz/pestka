@@ -761,10 +761,10 @@ verify constsOf
 
 fn pestkaVersion() -> String
     ? "The version Kompot's PRODUCER names."
-    "0.4.0"
+    "0.4.1"
 
 verify pestkaVersion
-    pestkaVersion() => "0.4.0"
+    pestkaVersion() => "0.4.1"
 
 fn settingsOf(m: Memory) -> String
     ? "Kompot's PRODUCER settings: what of the options can change what Pestka reads or decides, the memory mode (its caches' limits)."
