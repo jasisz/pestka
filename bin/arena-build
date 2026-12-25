@@ -1,0 +1,18 @@
+#!/bin/sh
+# The Lean Kernel Arena build: installs the susz packer in .susz, at the
+# version in .susz-version, and Aver in .aver, at the version in
+# .aver-version, and builds Pestka with a profile from checking Init, for
+# the CPU it runs on. What a new release changes is here, so the Arena's
+# build line stays the same.
+#
+#   bin/arena-build
+set -e
+cd "$(dirname "$0")/.."
+init=https://huggingface.co/datasets/jasisz/susz/resolve/108beeec4e2524eeee237330ec6dd99ee2e50216/susz-0.1/init.susz
+sum=b775c241147ff359c4b50aceef2f47282dad9123ecb9f39e28b3c4db21d638d4
+RUSTFLAGS="-C target-cpu=native" cargo install susz --version "$(cat .susz-version)" --locked --root "$PWD/.susz"
+cargo install aver-lang --version "$(cat .aver-version)" --locked --root "$PWD/.aver"
+trap 'rm -f init.susz' EXIT
+curl -sSfL -o init.susz "$init"
+[ "$(sha256sum init.susz | cut -d" " -f1)" = "$sum" ] || { echo "$0: init.susz: wrong SHA-256" >&2; exit 1; }
+AVER="$PWD/.aver/bin/aver" FLAGS="-C target-cpu=native" bin/build-pgo "$PWD/init.susz"
