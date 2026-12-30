@@ -1837,7 +1837,7 @@ fn afterCtors(t: Tables, b: Bytes, types: List<IndType>, cs: Got) -> Done
     match cs
         Got.GotShort -> Done.Short(t)
         Got.GotBad(e) -> Done.Bad(e)
-        Got.GCtors(ctors, i, roots) -> afterRecs(Tables.update(t, roots = roots), types, ctors, recsCounted(t, b, vAt(b, i)))
+        Got.GCtors(ctors, i, roots) -> afterRecs(t, roots, types, ctors, recsCounted(t, b, vAt(b, i)))
         _ -> Done.Bad("malformed")
 
 verify afterCtors
@@ -1852,16 +1852,16 @@ fn recsCounted(t: Tables, b: Bytes, n: At) -> Got
 verify recsCounted
     recsCounted(Export.Tables.empty(), Bytes.fromList([]), At(value = 0, at = Pos(value = -1))) => Got.GotShort
 
-fn afterRecs(t: Tables, types: List<IndType>, ctors: List<Ctor>, rs: Got) -> Done
-    ? "The block."
+fn afterRecs(t: Tables, roots: List<Root>, types: List<IndType>, ctors: List<Ctor>, rs: Got) -> Done
+    ? "The block. The roots are set here, once nothing else reads the tables: set before the recursors are read, they left the tables two owners, and adding the block copied every declared name."
     match rs
         Got.GotShort -> Done.Short(t)
         Got.GotBad(e) -> Done.Bad(e)
-        Got.GRecs(recs, i) -> declAdded(t, Result.Ok(Decl.Induct(types, ctors, recs)), i)
+        Got.GRecs(recs, i) -> declAdded(Tables.update(t, roots = roots), Result.Ok(Decl.Induct(types, ctors, recs)), i)
         _ -> Done.Bad("malformed")
 
 verify afterRecs
-    afterRecs(Export.Tables.empty(), [], [], Got.GotBad("x")) => Done.Bad("x")
+    afterRecs(Export.Tables.empty(), [], [], [], Got.GotBad("x")) => Done.Bad("x")
 
 fn typesAt(t: Tables, b: Bytes, i: Pos, n: Int, acc: List<IndType>, kind: Int) -> Got
     ? "n more inductive types."
